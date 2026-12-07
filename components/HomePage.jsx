@@ -23,13 +23,23 @@ const TRUST_PERKS = [
 ];
 
 export default function HomePage() {
-  const { user, products, vouchers, appliedVoucher, setAppliedVoucher, addToCart, setIsCartOpen, showNotice } = useCart();
+  const { user, products, vouchers, appliedVoucher, setAppliedVoucher, addToCart, setIsCartOpen, setQuickViewProduct, showNotice } = useCart();
   const [activeTab, setActiveTab] = useState("ALL");
 
   const featuredProducts =
     activeTab === "ALL"
       ? products.slice(0, 8)
       : products.filter((p) => p.group === activeTab).slice(0, 8);
+
+  const dealProducts = [...products]
+    .filter((p) => p.oldPrice && p.oldPrice > p.price && p.group !== "SERVICE")
+    .sort((a, b) => (b.oldPrice - b.price) / b.oldPrice - (a.oldPrice - a.price) / a.oldPrice)
+    .slice(0, 4);
+
+  const trendProducts = [...products]
+    .filter((p) => p.group !== "SERVICE")
+    .sort((a, b) => Number(b.sold || 0) - Number(a.sold || 0))
+    .slice(0, 4);
 
   const spaPackages = products.filter((p) => p.group === "SERVICE");
 
@@ -151,13 +161,57 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* Best-Selling Products Grid with Filter Tabs */}
+      {/* Deal Hot Giá Sốc */}
+      {dealProducts.length > 0 && (
+        <section className="ps-home-section ps-bg-warm">
+          <div className="ps-container">
+            <div className="ps-section-head">
+              <div>
+                <span className="ps-eyebrow">🔥 DEAL HOT HÔM NAY</span>
+                <h2>Săn Deal Giảm Sâu Cho Boss</h2>
+              </div>
+              <Link href="/cua-hang" className="ps-viewall-link">
+                Xem tất cả deal <i className="fa-solid fa-arrow-right" />
+              </Link>
+            </div>
+            <div className="ps-product-grid ps-product-grid-4">
+              {dealProducts.map((product) => (
+                <ProductCard key={`deal-${product.id}`} product={product} />
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Xu hướng / Trend */}
+      {trendProducts.length > 0 && (
+        <section className="ps-home-section">
+          <div className="ps-container">
+            <div className="ps-section-head">
+              <div>
+                <span className="ps-eyebrow">📈 ĐANG TREND 2026</span>
+                <h2>Sản Phẩm Xu Hướng Được Yêu Thích</h2>
+              </div>
+              <Link href="/cua-hang" className="ps-viewall-link">
+                Xem thêm xu hướng <i className="fa-solid fa-arrow-right" />
+              </Link>
+            </div>
+            <div className="ps-product-grid ps-product-grid-4">
+              {trendProducts.map((product) => (
+                <ProductCard key={`trend-${product.id}`} product={product} />
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Gợi ý hôm nay với bộ lọc */}
       <section className="ps-home-section ps-bg-warm">
         <div className="ps-container">
           <div className="ps-section-head">
             <div>
-              <span className="ps-eyebrow">🔥 DEAL HOT HÔM NAY</span>
-              <h2>Sản Phẩm Bán Chạy Cho Boss</h2>
+              <span className="ps-eyebrow">✨ GỢI Ý DÀNH RIÊNG CHO BẠN</span>
+              <h2>Gợi Ý Sản Phẩm Nổi Bật</h2>
             </div>
 
             <div className="ps-home-tabs">
@@ -199,7 +253,7 @@ export default function HomePage() {
           <div className="ps-section-head">
             <div>
               <span className="ps-eyebrow">CHĂM SÓC TOÀN DIỆN</span>
-              <h2>Dịch Vụ Spa & Cắt Tỉa Lông Thú Cưng</h2>
+              <h2>Dịch Vụ Spa &amp; Nhận Chăm Sóc Khi Chủ Đi Xa</h2>
             </div>
             <Link href="/cua-hang?group=SERVICE" className="ps-viewall-link">
               Xem chi tiết dịch vụ <i className="fa-solid fa-arrow-right" />
@@ -217,6 +271,9 @@ export default function HomePage() {
                     <div>
                       <strong className="ps-price" style={{ fontSize: 24 }}>
                         {formatVnd(sp.price)}
+                        {sp.subCategory?.includes("Khách sạn") && (
+                          <span style={{ fontSize: 13, fontWeight: 600, color: "#6b7280" }}> / ngày</span>
+                        )}
                       </strong>
                       {sp.oldPrice && (
                         <span className="ps-old-price" style={{ marginLeft: 8 }}>
@@ -228,11 +285,16 @@ export default function HomePage() {
                       type="button"
                       className="ps-primary-cta"
                       onClick={() => {
-                        addToCart(sp);
-                        setIsCartOpen(true);
+                        if (sp.subCategory?.includes("Khách sạn")) {
+                          setQuickViewProduct(sp);
+                        } else {
+                          addToCart(sp);
+                          setIsCartOpen(true);
+                        }
                       }}
                     >
-                      <i className="fa-regular fa-calendar-check" /> Đặt lịch ngay
+                      <i className="fa-regular fa-calendar-check" />{" "}
+                      {sp.subCategory?.includes("Khách sạn") ? "Chọn ngày gửi bé" : "Đặt lịch ngay"}
                     </button>
                   </div>
                 </div>

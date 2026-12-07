@@ -21,6 +21,8 @@ export async function PUT(req, { params }) {
 
   const variants =
     Array.isArray(body.variants) && body.variants.length > 0 ? body.variants : cur.variants;
+  const sizes = Array.isArray(body.sizes) ? body.sizes : cur.sizes || [];
+  const colors = Array.isArray(body.colors) ? body.colors : cur.colors || [];
 
   const { rows } = await pool.query(
     `UPDATE products SET
@@ -33,8 +35,10 @@ export async function PUT(req, { params }) {
        badge = $7,
        image = $8,
        variants = $9::jsonb,
-       description = $10
-     WHERE id = $11
+       sizes = $10::jsonb,
+       colors = $11::jsonb,
+       description = $12
+     WHERE id = $13
      RETURNING *`,
     [
       body.name !== undefined ? body.name.trim() : cur.name,
@@ -46,6 +50,8 @@ export async function PUT(req, { params }) {
       body.badge !== undefined ? body.badge : cur.badge,
       body.image !== undefined ? body.image : cur.image,
       JSON.stringify(variants),
+      JSON.stringify(sizes),
+      JSON.stringify(colors),
       body.description !== undefined ? body.description : cur.description,
       id,
     ]

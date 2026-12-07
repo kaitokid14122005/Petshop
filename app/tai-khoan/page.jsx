@@ -28,7 +28,22 @@ function AccountPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const rawTab = searchParams.get("tab");
-  const resolvedTab = rawTab === "vouchers" ? "vouchers" : rawTab === "wallet" ? "wallet" : "profile";
+  const resolvedTab =
+    rawTab === "vouchers"
+      ? "vouchers"
+      : rawTab === "wallet"
+      ? "wallet"
+      : rawTab === "addresses"
+      ? "addresses"
+      : rawTab === "security"
+      ? "security"
+      : rawTab === "settings"
+      ? "settings"
+      : rawTab === "feedback"
+      ? "feedback"
+      : rawTab === "pets"
+      ? "pets"
+      : "profile";
 
   const {
     user,
@@ -36,9 +51,12 @@ function AccountPageInner() {
     refreshUser,
     logout,
     vouchers,
+    refreshVouchers,
     appliedVoucher,
     setAppliedVoucher,
     setIsCartOpen,
+    pets,
+    refreshPets,
     showNotice,
   } = useCart();
 
@@ -78,6 +96,45 @@ function AccountPageInner() {
   const streamRef = useRef(null);
   const phoneStepRef = useRef(null);
 
+  // Addresses state
+  const [addresses, setAddresses] = useState([]);
+  const [newAddr, setNewAddr] = useState({ label: "Nhà riêng", recipientName: "", phone: "", address: "" });
+  const [savingAddresses, setSavingAddresses] = useState(false);
+
+  // Security / Password state
+  const [pwForm, setPwForm] = useState({ currentPassword: "", newPassword: "", confirmPassword: "" });
+  const [savingPw, setSavingPw] = useState(false);
+
+  // App Settings state (Language, Notifications, Chat)
+  const [settingsForm, setSettingsForm] = useState({
+    language: "vi",
+    notifOrder: true,
+    notifPromo: true,
+    notifSound: true,
+    chatEnabled: true,
+    chatAutoSuggest: true,
+    chatFontSize: "md",
+  });
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  // Satisfaction Feedback state
+  const [feedbackForm, setFeedbackForm] = useState({ rating: 5, category: "PRODUCT", comment: "" });
+  const [feedbackData, setFeedbackData] = useState({ avgSatisfaction: 5.0, totalFeedbacks: 0, myFeedbacks: [] });
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
+
+  // Pet Profiles & Loyalty redemption state
+  const [petForm, setPetForm] = useState({
+    name: "",
+    species: "DOG",
+    breed: "",
+    weightKg: "4",
+    birthday: "",
+    vaccineNote: "",
+    notes: "",
+  });
+  const [savingPet, setSavingPet] = useState(false);
+  const [redeemingKey, setRedeemingKey] = useState("");
+
   useEffect(() => {
     setTab(resolvedTab);
   }, [resolvedTab]);
@@ -91,8 +148,252 @@ function AccountPageInner() {
         address: user.address || "",
       });
       setPayBalance(user.walletBalance || 0);
+      setAddresses(Array.isArray(user.addresses) ? user.addresses : []);
+      setNewAddr((prev) => ({
+        ...prev,
+        recipientName: prev.recipientName || user.name || "",
+        phone: prev.phone || user.phone || "",
+      }));
+      const s = user.settings || {};
+      setSettingsForm({
+        language: s.language || "vi",
+        notifOrder: s.notifOrder !== false,
+        notifPromo: s.notifPromo !== false,
+        notifSound: s.notifSound !== false,
+        chatEnabled: s.chatEnabled !== false,
+        chatAutoSuggest: s.chatAutoSuggest !== false,
+        chatFontSize: s.chatFontSize || "md",
+      });
     }
   }, [user]);
+
+  const loadFeedbacks = useCallback(async () => {
+    try {
+      const res = await fetch("/api/feedbacks", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        setFeedbackData({
+          avgSatisfaction: Number(data.avgSatisfaction || 5.0),
+          totalFeedbacks: Number(data.totalFeedbacks || 0),
+          myFeedbacks: Array.isArray(data.myFeedbacks) ? data.myFeedbacks : [],
+        });
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (user) loadFeedbacks();
+  }, [user, loadFeedbacks]);
+
+  const saveAddressesToServer = async (nextList, noticeMsg) => {
+    setSavingAddresses(true);
+    try {
+      const res = await fetch("/api/auth/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ addresses: nextList }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showNotice(data.error || "Không thể lưu sổ địa chỉ.");
+        return;
+      }
+      setUser(data.user);
+      setAddresses(data.user.addresses || nextList);
+      showNotice(noticeMsg || "Đã cập nhật sổ địa chỉ!");
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setSavingAddresses(false);
+    }
+  };
+
+  const handleAddAddress = async (e) => {
+    e.preventDefault();
+    if (!newAddr.address.trim()) {
+      showNotice("Vui lòng nhập địa chỉ giao hàng.");
+      return;
+    }
+    const item = {
+      id: "addr_" + Date.now(),
+      label: newAddr.label.trim() || "Nhà riêng",
+      recipientName: newAddr.recipientName.trim() || user?.name || "",
+      phone: newAddr.phone.trim() || user?.phone || "",
+      address: newAddr.address.trim(),
+      isDefault: addresses.length === 0,
+    };
+    const nextList = [...addresses, item];
+    await saveAddressesToServer(nextList, "Đã thêm địa chỉ mới!");
+    setNewAddr({ label: "Nhà riêng", recipientName: user?.name || "", phone: user?.phone || "", address: "" });
+  };
+
+  const handleSetDefaultAddress = async (addrId) => {
+    const nextList = addresses.map((a) => ({ ...a, isDefault: a.id === addrId }));
+    await saveAddressesToServer(nextList, "Đã đặt làm địa chỉ mặc định!");
+  };
+
+  const handleDeleteAddress = async (addrId) => {
+    const filtered = addresses.filter((a) => a.id !== addrId);
+    if (filtered.length > 0 && !filtered.some((a) => a.isDefault)) {
+      filtered[0].isDefault = true;
+    }
+    await saveAddressesToServer(filtered, "Đã xóa địa chỉ.");
+  };
+
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    if (pwForm.newPassword.length < 6) {
+      showNotice("Mật khẩu mới phải có ít nhất 6 ký tự.");
+      return;
+    }
+    if (pwForm.newPassword !== pwForm.confirmPassword) {
+      showNotice("Xác nhận mật khẩu mới chưa khớp.");
+      return;
+    }
+    setSavingPw(true);
+    try {
+      const res = await fetch("/api/auth/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          currentPassword: pwForm.currentPassword,
+          newPassword: pwForm.newPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showNotice(data.error || "Đổi mật khẩu thất bại.");
+        return;
+      }
+      setPwForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
+      showNotice("Đã cập nhật mật khẩu bảo mật thành công!");
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setSavingPw(false);
+    }
+  };
+
+  const handleSaveSettings = async (e) => {
+    e.preventDefault();
+    setSavingSettings(true);
+    try {
+      const res = await fetch("/api/auth/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings: settingsForm }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showNotice(data.error || "Không thể lưu cài đặt.");
+        return;
+      }
+      setUser(data.user);
+      showNotice(
+        settingsForm.language === "en"
+          ? "Settings saved successfully!"
+          : "Đã lưu cài đặt thành công!"
+      );
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleSubmitFeedback = async (e) => {
+    e.preventDefault();
+    setSubmittingFeedback(true);
+    try {
+      const res = await fetch("/api/feedbacks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(feedbackForm),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showNotice(data.error || "Không thể gửi đánh giá.");
+        return;
+      }
+      setFeedbackForm({ rating: 5, category: "PRODUCT", comment: "" });
+      showNotice("Cảm ơn bạn đã đánh giá mức độ hài lòng với PetShop Đà Nẵng!");
+      loadFeedbacks();
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setSubmittingFeedback(false);
+    }
+  };
+
+  const handleAddPet = async (e) => {
+    e.preventDefault();
+    if (!petForm.name.trim()) return;
+    setSavingPet(true);
+    try {
+      const res = await fetch("/api/pets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...petForm,
+          weightKg: Number(petForm.weightKg) || 3,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showNotice(data.error || "Không thể lưu hồ sơ thú cưng.");
+        return;
+      }
+      setPetForm({
+        name: "",
+        species: "DOG",
+        breed: "",
+        weightKg: "4",
+        birthday: "",
+        vaccineNote: "",
+        notes: "",
+      });
+      refreshPets();
+      showNotice(`Đã lưu hồ sơ bé ${data.pet.name}!`);
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setSavingPet(false);
+    }
+  };
+
+  const handleDeletePet = async (petId) => {
+    try {
+      const res = await fetch(`/api/pets?id=${encodeURIComponent(petId)}`, { method: "DELETE" });
+      if (res.ok) {
+        refreshPets();
+        showNotice("Đã xóa hồ sơ thú cưng.");
+      }
+    } catch {}
+  };
+
+  const handleRedeemLoyalty = async (rewardKey) => {
+    setRedeemingKey(rewardKey);
+    try {
+      const res = await fetch("/api/loyalty/redeem", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rewardKey }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showNotice(data.error || "Đổi điểm thất bại.");
+        return;
+      }
+      showNotice(`Đổi điểm thành công! Đã thêm mã ${data.code} vào Kho Voucher.`);
+      await refreshUser();
+      await refreshVouchers();
+      await loadVoucherWallet();
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setRedeemingKey("");
+    }
+  };
 
   // Countdown timers for OTP resend
   useEffect(() => {
@@ -742,6 +1043,15 @@ function AccountPageInner() {
                   <button
                     type="button"
                     role="tab"
+                    aria-selected={tab === "pets"}
+                    className={`ps-underline-tab ${tab === "pets" ? "active" : ""}`}
+                    onClick={() => setTab("pets")}
+                  >
+                    <i className="fa-solid fa-paw" /> Hồ sơ thú cưng ({pets?.length || 0})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
                     aria-selected={tab === "vouchers"}
                     className={`ps-underline-tab ${tab === "vouchers" ? "active" : ""}`}
                     onClick={() => setTab("vouchers")}
@@ -750,6 +1060,42 @@ function AccountPageInner() {
                   </button>
                 </>
               )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "addresses"}
+                className={`ps-underline-tab ${tab === "addresses" ? "active" : ""}`}
+                onClick={() => setTab("addresses")}
+              >
+                <i className="fa-solid fa-location-dot" /> Địa chỉ ({addresses.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "security"}
+                className={`ps-underline-tab ${tab === "security" ? "active" : ""}`}
+                onClick={() => setTab("security")}
+              >
+                <i className="fa-solid fa-shield-halved" /> Tài khoản &amp; Bảo mật
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "settings"}
+                className={`ps-underline-tab ${tab === "settings" ? "active" : ""}`}
+                onClick={() => setTab("settings")}
+              >
+                <i className="fa-solid fa-gear" /> Cài đặt
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "feedback"}
+                className={`ps-underline-tab ${tab === "feedback" ? "active" : ""}`}
+                onClick={() => setTab("feedback")}
+              >
+                <i className="fa-solid fa-face-smile" /> Đánh giá hài lòng
+              </button>
             </div>
 
             {tab === "profile" && (
@@ -886,6 +1232,49 @@ function AccountPageInner() {
                       </Link>
                     </div>
                   )}
+
+                  {user.referralCode && (
+                    <div
+                      className="ps-acc-card"
+                      style={{ background: "#fff7ed", border: "1px dashed #fb923c" }}
+                    >
+                      <h4 style={{ margin: "0 0 6px", fontSize: 15, color: "#9a3412" }}>
+                        <i className="fa-solid fa-gift" style={{ marginRight: 6 }} />
+                        Giới thiệu bạn mới — Nhận ngay 20.000₫
+                      </h4>
+                      <p style={{ margin: "0 0 10px", fontSize: 12.5, color: "#7c2d12", lineHeight: 1.45 }}>
+                        Chia sẻ mã giới thiệu của bạn để bạn bè nhập khi tạo tài khoản mới. Cả hai đều được cộng 20.000₫ vào Ví PetShop Pay!
+                      </p>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <code
+                          style={{
+                            flex: 1,
+                            padding: "8px 12px",
+                            borderRadius: 8,
+                            background: "#ffffff",
+                            border: "1px solid #fdba74",
+                            fontWeight: 800,
+                            fontSize: 15,
+                            color: "#ea580c",
+                            letterSpacing: 1,
+                          }}
+                        >
+                          {user.referralCode}
+                        </code>
+                        <button
+                          type="button"
+                          className="ps-btn-primary"
+                          style={{ width: "auto", padding: "9px 14px" }}
+                          onClick={() => {
+                            navigator.clipboard?.writeText(user.referralCode);
+                            showNotice(`Đã sao chép mã giới thiệu ${user.referralCode}!`);
+                          }}
+                        >
+                          <i className="fa-regular fa-copy" /> Sao chép
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -949,6 +1338,75 @@ function AccountPageInner() {
 
             {tab === "vouchers" && user.role !== "admin" && (
               <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>
+                {/* Loyalty Points Redemption Box */}
+                {(() => {
+                  const earnedPts = Math.floor(Number(user.totalSpent || 0) / 1000);
+                  const availPts = Math.max(0, earnedPts - Number(user.redeemedPoints || 0));
+                  const rewards = [
+                    { key: "REWARD_15K", pts: 150, title: "Voucher 15.000₫", sub: "Đơn từ 80.000₫" },
+                    { key: "REWARD_40K", pts: 350, title: "Voucher 40.000₫", sub: "Đơn từ 180.000₫" },
+                    { key: "REWARD_90K", pts: 700, title: "Voucher 90.000₫", sub: "Đơn từ 350.000₫" },
+                  ];
+                  return (
+                    <div
+                      className="ps-acc-card"
+                      style={{ background: "linear-gradient(135deg, #fff7ed, #ffedd5)", border: "1px solid #fdba74" }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
+                        <div>
+                          <h3 style={{ margin: 0, fontSize: 18, color: "#9a3412" }}>
+                            <i className="fa-solid fa-coins" style={{ marginRight: 8, color: "#ea580c" }} />
+                            Đổi điểm thưởng thành viên lấy Voucher
+                          </h3>
+                          <p style={{ margin: "3px 0 0", fontSize: 12.5, color: "#7c2d12" }}>
+                            Tích lũy 1.000₫ chi tiêu = 1 điểm • Đã tích lũy {earnedPts} điểm (Đã đổi: {user.redeemedPoints || 0} điểm)
+                          </p>
+                        </div>
+                        <div style={{ background: "#ffffff", padding: "8px 14px", borderRadius: 12, border: "1px solid #fb923c", fontWeight: 800, color: "#ea580c", fontSize: 16 }}>
+                          {availPts} điểm khả dụng
+                        </div>
+                      </div>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12 }}>
+                        {rewards.map((rw) => {
+                          const enough = availPts >= rw.pts;
+                          return (
+                            <div
+                              key={rw.key}
+                              style={{
+                                background: "#ffffff",
+                                borderRadius: 12,
+                                padding: 12,
+                                border: "1px solid #fed7aa",
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                gap: 8,
+                              }}
+                            >
+                              <div>
+                                <strong style={{ fontSize: 14, color: "#111827" }}>{rw.title}</strong>
+                                <div style={{ fontSize: 12, color: "#6b7280" }}>{rw.sub}</div>
+                                <div style={{ fontSize: 12, fontWeight: 700, color: "#ea580c", marginTop: 2 }}>
+                                  Cần {rw.pts} điểm
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                className="ps-buy-btn"
+                                disabled={!enough || redeemingKey === rw.key}
+                                style={{ opacity: enough ? 1 : 0.5 }}
+                                onClick={() => handleRedeemLoyalty(rw.key)}
+                              >
+                                {redeemingKey === rw.key ? "Đang đổi..." : "Đổi ngay"}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 <div>
                   <h3 style={{ margin: "0 0 14px", fontSize: 18 }}>
                     <i className="fa-solid fa-wallet" style={{ color: "#C2410C", marginRight: 8 }} />
@@ -1054,6 +1512,570 @@ function AccountPageInner() {
                           </div>
                         );
                       })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === "pets" && (
+              <div className="ps-two-col">
+                <form onSubmit={handleAddPet} className="ps-checkout-form ps-acc-card">
+                  <h3 style={{ margin: "0 0 14px", fontSize: 18 }}>
+                    <i className="fa-solid fa-paw" style={{ color: "#ff8c00", marginRight: 8 }} />
+                    Thêm hồ sơ thú cưng
+                  </h3>
+                  <label>
+                    Tên bé cưng *
+                    <input
+                      type="text"
+                      required
+                      placeholder="VD: Miu, Lu, Bơ..."
+                      value={petForm.name}
+                      onChange={(e) => setPetForm({ ...petForm, name: e.target.value })}
+                    />
+                  </label>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                    <label>
+                      Loài
+                      <select
+                        value={petForm.species}
+                        onChange={(e) => setPetForm({ ...petForm, species: e.target.value })}
+                      >
+                        <option value="DOG">Chó cưng</option>
+                        <option value="CAT">Mèo cưng</option>
+                        <option value="SMALL_PET">Hamster &amp; Thú nhỏ</option>
+                      </select>
+                    </label>
+                    <label>
+                      Cân nặng (kg)
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0.1"
+                        max="100"
+                        value={petForm.weightKg}
+                        onChange={(e) => setPetForm({ ...petForm, weightKg: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <label>
+                    Giống (VD: Poodle, Corgi, Mèo Anh lông ngắn...)
+                    <input
+                      type="text"
+                      value={petForm.breed}
+                      onChange={(e) => setPetForm({ ...petForm, breed: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Ngày sinh (tùy chọn)
+                    <input
+                      type="date"
+                      value={petForm.birthday}
+                      onChange={(e) => setPetForm({ ...petForm, birthday: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Tình trạng tiêm phòng / tẩy giun
+                    <input
+                      type="text"
+                      placeholder="VD: Đã tiêm đủ 3 mũi + dại (05/2026)"
+                      value={petForm.vaccineNote}
+                      onChange={(e) => setPetForm({ ...petForm, vaccineNote: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Ghi chú tính cách / dị ứng (dùng khi đặt Spa &amp; Khách sạn)
+                    <textarea
+                      rows={2}
+                      placeholder="VD: Hơi nhát người lạ, dị ứng hải sản..."
+                      value={petForm.notes}
+                      onChange={(e) => setPetForm({ ...petForm, notes: e.target.value })}
+                    />
+                  </label>
+                  <button type="submit" disabled={savingPet} className="ps-primary-cta">
+                    {savingPet ? "Đang lưu..." : "Lưu hồ sơ bé cưng"}
+                  </button>
+                </form>
+
+                <div className="ps-acc-card">
+                  <h3 style={{ margin: "0 0 14px", fontSize: 18 }}>
+                    Danh sách bé cưng của bạn ({pets?.length || 0})
+                  </h3>
+                  {!pets || pets.length === 0 ? (
+                    <div className="ps-review-empty">
+                      Chưa có hồ sơ bé cưng nào. Lưu hồ sơ giúp tự động điền thông tin khi đặt lịch Spa / Khách sạn và nhận gợi ý thức ăn theo cân nặng!
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                      {pets.map((pt) => {
+                        const speciesLabel =
+                          pt.species === "CAT" ? "🐱 Mèo" : pt.species === "SMALL_PET" ? "🐹 Thú nhỏ" : "🐶 Chó";
+                        const foodHint =
+                          pt.species === "CAT"
+                            ? "Gợi ý: Hạt Royal Canin Indoor 27 & Súp thưởng Ciao"
+                            : pt.species === "SMALL_PET"
+                            ? "Gợi ý: Ngũ cốc hữu cơ & Trái cây sấy Hamster"
+                            : pt.weightKg < 5
+                            ? "Gợi ý bé nhỏ (<5kg): Hạt Royal Canin Mini & Gói Spa dưới 5kg"
+                            : "Gợi ý bé vừa/lớn (>=5kg): Pate Pedigree & Thịt gà sấy Freeze-Dried";
+                        return (
+                          <div
+                            key={pt.id}
+                            style={{
+                              border: "1px solid #fed7aa",
+                              background: "#fff7ed",
+                              borderRadius: 12,
+                              padding: 13,
+                            }}
+                          >
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                              <strong style={{ fontSize: 15, color: "#9a3412" }}>
+                                {speciesLabel} • {pt.name} ({pt.weightKg}kg)
+                              </strong>
+                              <button
+                                type="button"
+                                className="ps-btn-outline"
+                                style={{ padding: "4px 10px", fontSize: 12, color: "#dc2626", borderColor: "#fecaca" }}
+                                onClick={() => handleDeletePet(pt.id)}
+                              >
+                                Xóa
+                              </button>
+                            </div>
+                            <div style={{ fontSize: 13, color: "#374151", marginTop: 4 }}>
+                              {pt.breed && <span>Giống: <strong>{pt.breed}</strong> • </span>}
+                              {pt.birthday && <span>Sinh ngày: {pt.birthday}</span>}
+                            </div>
+                            {pt.vaccineNote && (
+                              <div style={{ fontSize: 12.5, color: "#15803d", marginTop: 3 }}>
+                                💉 {pt.vaccineNote}
+                              </div>
+                            )}
+                            {pt.notes && (
+                              <div style={{ fontSize: 12.5, color: "#4b5563", marginTop: 3 }}>
+                                📝 {pt.notes}
+                              </div>
+                            )}
+                            <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px dashed #fdba74", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                              <span style={{ fontSize: 12, color: "#c2410c", fontWeight: 600 }}>{foodHint}</span>
+                              <Link
+                                href={`/cua-hang?group=${pt.species}`}
+                                style={{ fontSize: 12, fontWeight: 700, color: "#ea580c" }}
+                              >
+                                Xem sản phẩm phù hợp →
+                              </Link>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === "addresses" && (
+              <div className="ps-two-col">
+                <form onSubmit={handleAddAddress} className="ps-checkout-form ps-acc-card">
+                  <h3 style={{ margin: "0 0 14px", fontSize: 18 }}>
+                    <i className="fa-solid fa-plus-circle" style={{ color: "#ff8c00", marginRight: 8 }} />
+                    Thêm địa chỉ nhận hàng mới
+                  </h3>
+                  <label>
+                    Nhãn địa chỉ (VD: Nhà riêng, Công ty)
+                    <input
+                      type="text"
+                      value={newAddr.label}
+                      onChange={(e) => setNewAddr({ ...newAddr, label: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Tên người nhận
+                    <input
+                      type="text"
+                      value={newAddr.recipientName}
+                      onChange={(e) => setNewAddr({ ...newAddr, recipientName: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Số điện thoại nhận hàng
+                    <input
+                      type="tel"
+                      value={newAddr.phone}
+                      onChange={(e) => setNewAddr({ ...newAddr, phone: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Địa chỉ chi tiết *
+                    <input
+                      type="text"
+                      required
+                      placeholder="Số nhà, tên đường, phường/xã, quận/huyện, Đà Nẵng"
+                      value={newAddr.address}
+                      onChange={(e) => setNewAddr({ ...newAddr, address: e.target.value })}
+                    />
+                  </label>
+                  <button type="submit" disabled={savingAddresses} className="ps-primary-cta">
+                    {savingAddresses ? "Đang lưu..." : "Lưu địa chỉ mới"}
+                  </button>
+                </form>
+
+                <div className="ps-acc-card">
+                  <h3 style={{ margin: "0 0 14px", fontSize: 18 }}>
+                    <i className="fa-solid fa-map-location-dot" style={{ color: "#ff8c00", marginRight: 8 }} />
+                    Sổ địa chỉ của bạn ({addresses.length})
+                  </h3>
+                  {addresses.length === 0 ? (
+                    <div className="ps-review-empty">
+                      Chưa có địa chỉ nào trong sổ địa chỉ. Địa chỉ mặc định hiện tại:{" "}
+                      <strong>{user.address || "Chưa thiết lập"}</strong>.
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                      {addresses.map((a) => (
+                        <div
+                          key={a.id}
+                          style={{
+                            border: a.isDefault ? "1.5px solid #ff8c00" : "1px solid #e5e7eb",
+                            background: a.isDefault ? "#fff7ed" : "#ffffff",
+                            borderRadius: 12,
+                            padding: 12,
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                            <div>
+                              <strong style={{ fontSize: 14, color: "#111827" }}>{a.label}</strong>
+                              {a.isDefault && (
+                                <span
+                                  style={{
+                                    marginLeft: 8,
+                                    fontSize: 11,
+                                    fontWeight: 700,
+                                    background: "#ff8c00",
+                                    color: "#fff",
+                                    padding: "2px 8px",
+                                    borderRadius: 999,
+                                  }}
+                                >
+                                  Mặc định
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ display: "flex", gap: 6 }}>
+                              {!a.isDefault && (
+                                <button
+                                  type="button"
+                                  className="ps-btn-outline"
+                                  style={{ padding: "4px 10px", fontSize: 12 }}
+                                  onClick={() => handleSetDefaultAddress(a.id)}
+                                >
+                                  Đặt mặc định
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="ps-btn-outline"
+                                style={{ padding: "4px 10px", fontSize: 12, color: "#dc2626", borderColor: "#fecaca" }}
+                                onClick={() => handleDeleteAddress(a.id)}
+                              >
+                                Xóa
+                              </button>
+                            </div>
+                          </div>
+                          <div style={{ fontSize: 13, color: "#374151", marginTop: 4 }}>
+                            {a.recipientName} • {a.phone}
+                          </div>
+                          <div style={{ fontSize: 13, color: "#4b5563", marginTop: 2 }}>{a.address}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === "security" && (
+              <div className="ps-two-col">
+                <form onSubmit={handleChangePassword} className="ps-checkout-form ps-acc-card">
+                  <h3 style={{ margin: "0 0 14px", fontSize: 18 }}>
+                    <i className="fa-solid fa-key" style={{ color: "#ff8c00", marginRight: 8 }} />
+                    Đổi mật khẩu đăng nhập
+                  </h3>
+                  <label>
+                    Mật khẩu hiện tại
+                    <input
+                      type="password"
+                      placeholder="Nhập mật khẩu hiện tại (nếu có)"
+                      value={pwForm.currentPassword}
+                      onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Mật khẩu mới *
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      placeholder="Ít nhất 6 ký tự"
+                      value={pwForm.newPassword}
+                      onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Xác nhận mật khẩu mới *
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      placeholder="Nhập lại mật khẩu mới"
+                      value={pwForm.confirmPassword}
+                      onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
+                    />
+                  </label>
+                  <button type="submit" disabled={savingPw} className="ps-primary-cta">
+                    {savingPw ? "Đang cập nhật..." : "Cập nhật mật khẩu"}
+                  </button>
+                </form>
+
+                <div className="ps-acc-card">
+                  <h3 style={{ margin: "0 0 14px", fontSize: 18 }}>
+                    <i className="fa-solid fa-shield-halved" style={{ color: "#15803d", marginRight: 8 }} />
+                    Trung tâm bảo mật tài khoản
+                  </h3>
+                  <div className="ps-sec-list">
+                    <div className={`ps-sec-item ${user.emailVerified ? "ok" : ""}`}>
+                      <span>
+                        <i className={`fa-solid ${user.emailVerified ? "fa-circle-check" : "fa-circle-exclamation"}`} />{" "}
+                        Xác thực Email
+                      </span>
+                      <strong>{user.emailVerified ? "Đã bảo mật" : "Chưa xác thực"}</strong>
+                    </div>
+                    <div className={`ps-sec-item ${user.phoneVerified ? "ok" : ""}`}>
+                      <span>
+                        <i className={`fa-solid ${user.phoneVerified ? "fa-circle-check" : "fa-circle-exclamation"}`} />{" "}
+                        Xác thực Số điện thoại (OTP)
+                      </span>
+                      <strong>{user.phoneVerified ? "Đã bảo mật" : "Chưa xác thực"}</strong>
+                    </div>
+                    <div className={`ps-sec-item ${user.faceVerified ? "ok" : ""}`}>
+                      <span>
+                        <i className={`fa-solid ${user.faceVerified ? "fa-circle-check" : "fa-circle-exclamation"}`} />{" "}
+                        Sinh trắc học khuôn mặt (Ví PetShop Pay)
+                      </span>
+                      <strong>{user.faceVerified ? "Đã đăng ký" : "Chưa đăng ký"}</strong>
+                    </div>
+                  </div>
+                  {user.role !== "admin" && (
+                    <button
+                      type="button"
+                      className="ps-btn-outline"
+                      style={{ marginTop: 14 }}
+                      onClick={() => setTab("wallet")}
+                    >
+                      Quản lý xác thực OTP &amp; Khuôn mặt →
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === "settings" && (
+              <form onSubmit={handleSaveSettings} className="ps-acc-card" style={{ maxWidth: 760 }}>
+                <h3 style={{ margin: "0 0 16px", fontSize: 18 }}>
+                  <i className="fa-solid fa-sliders" style={{ color: "#ff8c00", marginRight: 8 }} />
+                  Cài đặt hệ thống, Thông báo &amp; Chat
+                </h3>
+
+                <div className="ps-settings-grid">
+                  {/* Ngôn ngữ */}
+                  <div className="ps-settings-block">
+                    <h4>
+                      <i className="fa-solid fa-globe" style={{ color: "#2563eb", marginRight: 6 }} />
+                      Ngôn ngữ hiển thị (Language)
+                    </h4>
+                    <select
+                      value={settingsForm.language}
+                      onChange={(e) => setSettingsForm({ ...settingsForm, language: e.target.value })}
+                      style={{ width: "100%", padding: "9px 12px", borderRadius: 10, border: "1px solid #d1d5db", fontSize: 14 }}
+                    >
+                      <option value="vi">Tiếng Việt (Mặc định)</option>
+                      <option value="en">English (Tiếng Anh)</option>
+                    </select>
+                  </div>
+
+                  {/* Cài đặt thông báo */}
+                  <div className="ps-settings-block">
+                    <h4>
+                      <i className="fa-regular fa-bell" style={{ color: "#ea580c", marginRight: 6 }} />
+                      Cài đặt thông báo
+                    </h4>
+                    <label className="ps-toggle-row">
+                      <input
+                        type="checkbox"
+                        checked={settingsForm.notifOrder}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, notifOrder: e.target.checked })}
+                      />
+                      <span>Thông báo vận chuyển đơn hàng (Từ đâu → Đến đâu)</span>
+                    </label>
+                    <label className="ps-toggle-row">
+                      <input
+                        type="checkbox"
+                        checked={settingsForm.notifPromo}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, notifPromo: e.target.checked })}
+                      />
+                      <span>Thông báo mã giảm giá &amp; ưu đãi thành viên mới</span>
+                    </label>
+                    <label className="ps-toggle-row">
+                      <input
+                        type="checkbox"
+                        checked={settingsForm.notifSound}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, notifSound: e.target.checked })}
+                      />
+                      <span>Hiển thị thông báo nổi (Toast) khi có cập nhật mới</span>
+                    </label>
+                  </div>
+
+                  {/* Cài đặt Chat */}
+                  <div className="ps-settings-block">
+                    <h4>
+                      <i className="fa-regular fa-comments" style={{ color: "#7c3aed", marginRight: 6 }} />
+                      Cài đặt Chat tư vấn 24/7
+                    </h4>
+                    <label className="ps-toggle-row">
+                      <input
+                        type="checkbox"
+                        checked={settingsForm.chatEnabled}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, chatEnabled: e.target.checked })}
+                      />
+                      <span>Hiển thị nút Chat nổi ở góc dưới màn hình</span>
+                    </label>
+                    <label className="ps-toggle-row">
+                      <input
+                        type="checkbox"
+                        checked={settingsForm.chatAutoSuggest}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, chatAutoSuggest: e.target.checked })}
+                      />
+                      <span>Hiển thị câu hỏi gợi ý nhanh khi mở khung chat</span>
+                    </label>
+                    <div style={{ marginTop: 8 }}>
+                      <span style={{ fontSize: 13, fontWeight: 600, color: "#374151", display: "block", marginBottom: 4 }}>
+                        Cỡ chữ khung chat:
+                      </span>
+                      <select
+                        value={settingsForm.chatFontSize}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, chatFontSize: e.target.value })}
+                        style={{ width: "100%", padding: "8px 12px", borderRadius: 10, border: "1px solid #d1d5db", fontSize: 13.5 }}
+                      >
+                        <option value="sm">Nhỏ gọn (12px)</option>
+                        <option value="md">Tiêu chuẩn (13.5px)</option>
+                        <option value="lg">Chữ lớn dễ đọc (15px)</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingSettings}
+                  className="ps-primary-cta"
+                  style={{ marginTop: 18, maxWidth: 260 }}
+                >
+                  <i className="fa-solid fa-floppy-disk" />{" "}
+                  {savingSettings ? "Đang lưu..." : "Lưu cài đặt"}
+                </button>
+              </form>
+            )}
+
+            {tab === "feedback" && (
+              <div className="ps-two-col">
+                <form onSubmit={handleSubmitFeedback} className="ps-checkout-form ps-acc-card">
+                  <h3 style={{ margin: "0 0 8px", fontSize: 18 }}>
+                    <i className="fa-solid fa-heart" style={{ color: "#ea580c", marginRight: 8 }} />
+                    Đánh giá hài lòng với sản phẩm &amp; dịch vụ
+                  </h3>
+                  <p style={{ margin: "0 0 12px", fontSize: 13, color: "#6b7280" }}>
+                    Ý kiến của bạn giúp PetShop Đà Nẵng cải thiện chất lượng sản phẩm và phục vụ tốt hơn.
+                  </p>
+
+                  <div style={{ marginBottom: 10 }}>
+                    <span style={{ fontSize: 13, fontWeight: 700, color: "#374151", display: "block", marginBottom: 6 }}>
+                      Mức độ hài lòng của bạn:
+                    </span>
+                    <div className="ps-star-picker">
+                      {[1, 2, 3, 4, 5].map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => setFeedbackForm({ ...feedbackForm, rating: st })}
+                        >
+                          <i
+                            className={st <= feedbackForm.rating ? "fa-solid fa-star" : "fa-regular fa-star"}
+                            style={{ color: st <= feedbackForm.rating ? "#f59e0b" : "#d1d5db" }}
+                          />
+                        </button>
+                      ))}
+                      <span className="ps-star-picker-text">{feedbackForm.rating}/5 sao</span>
+                    </div>
+                  </div>
+
+                  <label>
+                    Khía cạnh đánh giá
+                    <select
+                      value={feedbackForm.category}
+                      onChange={(e) => setFeedbackForm({ ...feedbackForm, category: e.target.value })}
+                    >
+                      <option value="PRODUCT">Chất lượng sản phẩm</option>
+                      <option value="DELIVERY">Tốc độ &amp; thái độ giao hàng</option>
+                      <option value="SPA">Dịch vụ Spa &amp; Grooming</option>
+                      <option value="SUPPORT">Tư vấn &amp; Chăm sóc khách hàng</option>
+                    </select>
+                  </label>
+
+                  <label>
+                    Góp ý chi tiết
+                    <textarea
+                      rows={3}
+                      placeholder="Chia sẻ trải nghiệm hài lòng hoặc điều bạn muốn shop cải thiện..."
+                      value={feedbackForm.comment}
+                      onChange={(e) => setFeedbackForm({ ...feedbackForm, comment: e.target.value })}
+                    />
+                  </label>
+
+                  <button type="submit" disabled={submittingFeedback} className="ps-primary-cta">
+                    <i className="fa-solid fa-paper-plane" />{" "}
+                    {submittingFeedback ? "Đang gửi..." : "Gửi đánh giá hài lòng"}
+                  </button>
+                </form>
+
+                <div className="ps-acc-card">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+                    <h3 style={{ margin: 0, fontSize: 18 }}>Lịch sử góp ý của bạn</h3>
+                    <div className="ps-reviews-score-box" style={{ padding: "6px 12px" }}>
+                      <strong>{feedbackData.avgSatisfaction}</strong>
+                      <span>/ 5 ({feedbackData.totalFeedbacks} lượt)</span>
+                    </div>
+                  </div>
+                  {feedbackData.myFeedbacks.length === 0 ? (
+                    <div className="ps-review-empty">
+                      Bạn chưa gửi đánh giá hài lòng nào. Hãy gửi đánh giá đầu tiên bên cạnh nhé!
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                      {feedbackData.myFeedbacks.map((fb) => (
+                        <div key={fb.id} className="ps-review-item">
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                            <strong style={{ fontSize: 13, color: "#ea580c" }}>
+                              {fb.rating} ★ • {fb.category}
+                            </strong>
+                            <time style={{ fontSize: 11.5, color: "#9ca3af" }}>
+                              {new Date(fb.createdAt).toLocaleDateString("vi-VN")}
+                            </time>
+                          </div>
+                          {fb.comment && (
+                            <p style={{ margin: "6px 0 0", fontSize: 13, color: "#374151" }}>{fb.comment}</p>
+                          )}
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>

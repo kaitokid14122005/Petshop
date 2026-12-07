@@ -12,7 +12,33 @@ export async function PATCH(req) {
   const name = (body.name ?? user.name ?? "").trim();
   const email = (body.email ?? user.email ?? "").trim().toLowerCase();
   const phone = (body.phone ?? user.phone ?? "").trim().replace(/\s+/g, "");
-  const address = (body.address ?? user.address ?? "").trim();
+  let address = (body.address ?? user.address ?? "").trim();
+
+  const nextAddresses = Array.isArray(body.addresses)
+    ? body.addresses
+        .filter((a) => a && typeof a.address === "string" && a.address.trim())
+        .slice(0, 10)
+        .map((a, idx) => ({
+          id: String(a.id || `addr_${idx + 1}`),
+          label: String(a.label || "Nhà riêng").trim().slice(0, 40),
+          recipientName: String(a.recipientName || name).trim().slice(0, 80),
+          phone: String(a.phone || phone).trim().slice(0, 20),
+          address: String(a.address).trim().slice(0, 250),
+          isDefault: Boolean(a.isDefault),
+        }))
+    : user.addresses || [];
+
+  if (Array.isArray(body.addresses)) {
+    const defAddr = nextAddresses.find((a) => a.isDefault) || nextAddresses[0];
+    if (defAddr) {
+      address = defAddr.address;
+    }
+  }
+
+  const nextSettings =
+    body.settings && typeof body.settings === "object"
+      ? { ...(user.settings || {}), ...body.settings }
+      : user.settings || {};
 
   if (!name) {
     return NextResponse.json({ error: "Họ và tên không được để trống." }, { status: 400 });
@@ -39,15 +65,19 @@ export async function PATCH(req) {
            email = NULLIF($2, ''),
            phone = $3,
            address = $4,
-           email_verified = CASE WHEN $5 THEN FALSE ELSE email_verified END,
-           phone_verified = CASE WHEN $6 THEN FALSE ELSE phone_verified END
-       WHERE id = $7
+           addresses = $5::jsonb,
+           settings = $6::jsonb,
+           email_verified = CASE WHEN $7 THEN FALSE ELSE email_verified END,
+           phone_verified = CASE WHEN $8 THEN FALSE ELSE phone_verified END
+       WHERE id = $9
        RETURNING *`,
       [
         name.slice(0, 80),
         email.slice(0, 120),
         phone,
         address.slice(0, 250),
+        JSON.stringify(nextAddresses),
+        JSON.stringify(nextSettings),
         emailChanged,
         phoneChanged,
         user.id,

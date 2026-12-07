@@ -30,12 +30,14 @@ export async function POST(req) {
     const id = "ps-" + crypto.randomBytes(4).toString("hex");
     const variants =
       Array.isArray(body.variants) && body.variants.length > 0 ? body.variants : ["Tiêu chuẩn"];
+    const sizes = Array.isArray(body.sizes) ? body.sizes : [];
+    const colors = Array.isArray(body.colors) ? body.colors : [];
 
     const { rows } = await pool.query(
       `INSERT INTO products (
          id, name, product_group, sub_category, price, old_price,
-         stock, rating, sold, badge, image, fallback_img, variants, description
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,5.0,0,$8,$9,'/asset/images/anhthucan.png',$10::jsonb,$11)
+         stock, rating, sold, badge, image, fallback_img, variants, sizes, colors, description
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,5.0,0,$8,$9,'/asset/images/anhthucan.png',$10::jsonb,$11::jsonb,$12::jsonb,$13)
        RETURNING *`,
       [
         id,
@@ -48,6 +50,8 @@ export async function POST(req) {
         body.badge || "Mới về",
         body.image?.trim() || "/asset/images/anhthucan.png",
         JSON.stringify(variants),
+        JSON.stringify(sizes),
+        JSON.stringify(colors),
         body.description?.trim() || "Sản phẩm chính hãng phân phối tại PetShop Đà Nẵng.",
       ]
     );

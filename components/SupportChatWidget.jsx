@@ -83,8 +83,12 @@ export default function SupportChatWidget() {
     }
   }, [messages, open]);
 
-  // Hide on login page and for Admin (Admin uses /admin -> Tab Tư vấn 24/7)
-  if (pathname === "/" || user?.role === "admin") {
+  // Hide on login page, for Admin, or when user disabled floating chat in settings (unless opened manually)
+  const chatEnabled = user?.settings?.chatEnabled !== false;
+  const chatAutoSuggest = user?.settings?.chatAutoSuggest !== false;
+  const chatFontSize = user?.settings?.chatFontSize === "lg" ? 15 : user?.settings?.chatFontSize === "sm" ? 12 : 13.5;
+
+  if (pathname === "/" || user?.role === "admin" || (!chatEnabled && !open)) {
     return null;
   }
 
@@ -302,7 +306,7 @@ export default function SupportChatWidget() {
               Xin chào! 👋 Đội ngũ tư vấn 24/7 của <strong>PetShop Đà Nẵng</strong> luôn sẵn sàng hỗ trợ chọn thức ăn, phụ kiện &amp; đặt lịch Spa cho bé cưng. Bạn cần tư vấn sản phẩm nào ạ?
             </div>
 
-            {messages.length === 0 && (
+            {messages.length === 0 && chatAutoSuggest && (
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                 {QUICK_PROMPTS.map((q) => (
                   <button
@@ -339,7 +343,7 @@ export default function SupportChatWidget() {
                     border: isCustomer ? "none" : "1px solid #e5e7eb",
                     borderRadius: isCustomer ? "14px 14px 4px 14px" : "14px 14px 14px 4px",
                     padding: "8px 12px",
-                    fontSize: 13,
+                    fontSize: chatFontSize,
                     lineHeight: 1.45,
                   }}
                 >

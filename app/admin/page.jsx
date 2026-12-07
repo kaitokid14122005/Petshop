@@ -25,6 +25,8 @@ const EMPTY_FORM = {
   badge: "Mới về",
   image: "/asset/images/anhthucan.png",
   variantsText: "500g, 1.5kg",
+  sizesText: "",
+  colorsText: "",
   description: "",
 };
 
@@ -57,6 +59,12 @@ export default function AdminDashboardPage() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [voucherModalOpen, setVoucherModalOpen] = useState(false);
   const [vForm, setVForm] = useState(EMPTY_VOUCHER);
+  const [adminReviews, setAdminReviews] = useState({ productReviews: [], storeFeedbacks: [] });
+  const [revReplyMap, setRevReplyMap] = useState({});
+  const [boardingOrder, setBoardingOrder] = useState(null);
+  const [boardingNote, setBoardingNote] = useState("");
+  const [boardingMedia, setBoardingMedia] = useState(null);
+  const [uploadingBoarding, setUploadingBoarding] = useState(false);
 
   const loadAllOrders = useCallback(async () => {
     setLoadingOrders(true);
@@ -91,6 +99,19 @@ export default function AdminDashboardPage() {
     } catch {}
   }, []);
 
+  const loadAdminReviews = useCallback(async () => {
+    try {
+      const res = await fetch("/api/admin/reviews", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        setAdminReviews({
+          productReviews: Array.isArray(data.productReviews) ? data.productReviews : [],
+          storeFeedbacks: Array.isArray(data.storeFeedbacks) ? data.storeFeedbacks : [],
+        });
+      }
+    } catch {}
+  }, []);
+
   const loadChatThreads = useCallback(async () => {
     try {
       const res = await fetch("/api/chat?scope=all", { cache: "no-store" });
@@ -120,8 +141,9 @@ export default function AdminDashboardPage() {
       loadAllVouchers();
       loadCustomers();
       loadChatThreads();
+      loadAdminReviews();
     }
-  }, [user, loadAllOrders, loadAllVouchers, loadCustomers, loadChatThreads]);
+  }, [user, loadAllOrders, loadAllVouchers, loadCustomers, loadChatThreads, loadAdminReviews]);
 
   useEffect(() => {
     if (user?.role !== "admin" || tab !== "support") return;
@@ -200,6 +222,8 @@ export default function AdminDashboardPage() {
       badge: p.badge || "",
       image: p.image || "",
       variantsText: (p.variants || []).join(", "),
+      sizesText: (p.sizes || []).join(", "),
+      colorsText: (p.colors || []).join(", "),
       description: p.description || "",
     });
     setModalOpen(true);
@@ -217,6 +241,14 @@ export default function AdminDashboardPage() {
       badge: form.badge,
       image: form.image,
       variants: form.variantsText
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      sizes: (form.sizesText || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      colors: (form.colorsText || "")
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean),
@@ -394,6 +426,16 @@ export default function AdminDashboardPage() {
           >
             <i className="fa-solid fa-headset" /> Tư vấn 24/7 ({chatThreads.length})
           </button>
+          <button
+            type="button"
+            className={`ps-tab-btn ${tab === "analytics" ? "active" : ""}`}
+            onClick={() => {
+              setTab("analytics");
+              loadAdminReviews();
+            }}
+          >
+            <i className="fa-solid fa-chart-column" /> Thống kê &amp; Đánh giá ({adminReviews.productReviews.length})
+          </button>
         </div>
 
         {tab === "orders" ? (
@@ -506,6 +548,68 @@ export default function AdminDashboardPage() {
                           >
                             <i className="fa-solid fa-user-check" /> Check-in tại Shop
                           </button>
+                        )}
+                        {ord.paymentConfirmedAt && (
+                          <div style={{ marginTop: 6, fontSize: 11.5, fontWeight: 700, color: "#15803d" }}>
+                            ✓ Khách báo đã CK VietQR
+                          </div>
+                        )}
+                        {ord.orderType !== "PRODUCT" && ord.status !== "CANCELLED" && (
+                          <button
+                            type="button"
+                            className="ps-sm-btn"
+                            style={{ marginTop: 6, background: "#f0fdf4", color: "#166534", borderColor: "#86efac" }}
+                            onClick={() => {
+                              setBoardingOrder(ord);
+                              setBoardingNote("");
+                              setBoardingMedia(null);
+                            }}
+                          >
+                            <i className="fa-solid fa-paw" /> Nhật ký gửi bé ({ord.boardingLogs?.length || 0})
+                          </button>
+                        )}
+                        {ord.returnRequest?.status === "PENDING" && (
+                          <div style={{ marginTop: 8, padding: 8, borderRadius: 8, background: "#fef3c7", border: "1px solid #fcd34d", fontSize: 11.5 }}>
+                            <strong style={{ color: "#92400e" }}>Yêu cầu đổi trả:</strong>
+                            <div style={{ margin: "2px 0 6px" }}>{ord.returnRequest.reason}</div>
+                            <div style={{ display: "flex", gap: 4 }}>
+                              <button
+                                type="button"
+                                className="ps-sm-btn"
+                                style={{ background: "#16a34a", color: "#fff", border: "none" }}
+                                onClick={async () => {
+                                  const res = await fetch(`/api/orders/${ord.id}`, {
+                                    method: "PATCH",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ action: "resolve_return", decision: "APPROVED", adminNote: "Đã duyệt và hoàn tiền vào Ví PetShop Pay" }),
+                                  });
+                                  if (res.ok) {
+                                    showNotice(`Đã duyệt đổi trả & hoàn tiền ví đơn #${ord.code}`);
+                                    loadAllOrders();
+                                  }
+                                }}
+                              >
+                                Duyệt &amp; Hoàn ví
+                              </button>
+                              <button
+                                type="button"
+                                className="ps-sm-btn ps-danger"
+                                onClick={async () => {
+                                  const res = await fetch(`/api/orders/${ord.id}`, {
+                                    method: "PATCH",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ action: "resolve_return", decision: "REJECTED", adminNote: "Chưa đủ điều kiện đổi trả" }),
+                                  });
+                                  if (res.ok) {
+                                    showNotice(`Đã từ chối yêu cầu đổi trả đơn #${ord.code}`);
+                                    loadAllOrders();
+                                  }
+                                }}
+                              >
+                                Từ chối
+                              </button>
+                            </div>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -845,7 +949,223 @@ export default function AdminDashboardPage() {
             </div>
           </div>
         )}
+
+        {tab === "analytics" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
+            {/* Low stock alert + Top bestsellers */}
+            <div className="ps-two-col">
+              <div className="ps-acc-card" style={{ background: "#ffffff" }}>
+                <h3 style={{ margin: "0 0 12px", fontSize: 17 }}>
+                  <i className="fa-solid fa-triangle-exclamation" style={{ color: "#dc2626", marginRight: 8 }} />
+                  Cảnh báo sắp hết hàng (Tồn kho ≤ 10)
+                </h3>
+                {(() => {
+                  const lowStock = products.filter((p) => p.group !== "SERVICE" && Number(p.stock ?? 50) <= 10);
+                  if (lowStock.length === 0) {
+                    return <div className="ps-review-empty">Tất cả sản phẩm vật lý đều còn tồn kho an toàn (&gt; 10 món).</div>;
+                  }
+                  return (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                      {lowStock.map((p) => (
+                        <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 10px", borderRadius: 10, background: "#fef2f2", border: "1px solid #fecaca", fontSize: 13 }}>
+                          <span>
+                            <strong>{p.name}</strong> — Còn <strong style={{ color: "#dc2626" }}>{p.stock}</strong> món
+                          </span>
+                          <button type="button" className="ps-sm-btn" onClick={() => openEditModal(p)}>
+                            Nhập thêm kho
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="ps-acc-card" style={{ background: "#ffffff" }}>
+                <h3 style={{ margin: "0 0 12px", fontSize: 17 }}>
+                  <i className="fa-solid fa-trophy" style={{ color: "#f59e0b", marginRight: 8 }} />
+                  Top 5 sản phẩm &amp; dịch vụ bán chạy nhất
+                </h3>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {[...products]
+                    .sort((a, b) => Number(b.sold || 0) - Number(a.sold || 0))
+                    .slice(0, 5)
+                    .map((p, idx) => (
+                      <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 10px", borderRadius: 10, background: "#f9fafb", border: "1px solid #e5e7eb", fontSize: 13 }}>
+                        <span>
+                          <strong>#{idx + 1}</strong> {p.name}
+                        </span>
+                        <strong style={{ color: "#ea580c", whiteSpace: "nowrap" }}>{p.sold || 0} lượt mua</strong>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Product Reviews Management & Replies */}
+            <div className="ps-acc-card" style={{ background: "#ffffff" }}>
+              <h3 style={{ margin: "0 0 12px", fontSize: 17 }}>
+                <i className="fa-solid fa-star" style={{ color: "#f59e0b", marginRight: 8 }} />
+                Đánh giá sản phẩm từ khách hàng ({adminReviews.productReviews.length})
+              </h3>
+              {adminReviews.productReviews.length === 0 ? (
+                <div className="ps-review-empty">Chưa có đánh giá sản phẩm nào.</div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  {adminReviews.productReviews.map((rv) => (
+                    <div key={rv.id} className="ps-review-item">
+                      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                        <div>
+                          <strong>{rv.authorName}</strong> đánh giá <strong>{rv.rating} ★</strong> cho{" "}
+                          <strong style={{ color: "#ea580c" }}>{rv.productName}</strong>
+                        </div>
+                        <small style={{ color: "#9ca3af" }}>{new Date(rv.createdAt).toLocaleString("vi-VN")}</small>
+                      </div>
+                      {rv.comment && <p style={{ margin: "6px 0", fontSize: 13.5 }}>{rv.comment}</p>}
+                      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                        <input
+                          type="text"
+                          placeholder="Trả lời đánh giá này với tư cách PetShop Đà Nẵng..."
+                          value={revReplyMap[rv.id] !== undefined ? revReplyMap[rv.id] : rv.adminReply}
+                          onChange={(e) => setRevReplyMap({ ...revReplyMap, [rv.id]: e.target.value })}
+                          style={{ flex: 1, padding: "7px 10px", borderRadius: 8, border: "1px solid #d1d5db", fontSize: 13 }}
+                        />
+                        <button
+                          type="button"
+                          className="ps-buy-btn"
+                          onClick={async () => {
+                            const replyVal = revReplyMap[rv.id] !== undefined ? revReplyMap[rv.id] : rv.adminReply;
+                            const res = await fetch(`/api/products/${rv.productId}/reviews`, {
+                              method: "PATCH",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ reviewId: rv.id, reply: replyVal }),
+                            });
+                            if (res.ok) {
+                              showNotice("Đã lưu phản hồi đánh giá!");
+                              loadAdminReviews();
+                            }
+                          }}
+                        >
+                          Phản hồi
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Store Satisfaction Feedbacks */}
+            <div className="ps-acc-card" style={{ background: "#ffffff" }}>
+              <h3 style={{ margin: "0 0 12px", fontSize: 17 }}>
+                <i className="fa-solid fa-face-smile" style={{ color: "#16a34a", marginRight: 8 }} />
+                Phản hồi hài lòng về Shop &amp; Dịch vụ ({adminReviews.storeFeedbacks.length})
+              </h3>
+              {adminReviews.storeFeedbacks.length === 0 ? (
+                <div className="ps-review-empty">Chưa có góp ý hài lòng nào.</div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {adminReviews.storeFeedbacks.map((fb) => (
+                    <div key={fb.id} className="ps-review-item">
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13 }}>
+                        <strong>
+                          {fb.authorName} • {fb.rating} ★ ({fb.category})
+                        </strong>
+                        <small style={{ color: "#9ca3af" }}>{new Date(fb.createdAt).toLocaleString("vi-VN")}</small>
+                      </div>
+                      {fb.comment && <p style={{ margin: "4px 0 0", fontSize: 13 }}>{fb.comment}</p>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* Modal Đăng Nhật Ký Gửi Bé (Admin) */}
+      {boardingOrder && (
+        <div className="ps-modal-backdrop" onClick={() => setBoardingOrder(null)}>
+          <div className="ps-modal-card" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
+            <button type="button" className="ps-modal-close" onClick={() => setBoardingOrder(null)}>
+              <i className="fa-solid fa-xmark" />
+            </button>
+            <h3 style={{ marginTop: 0 }}>
+              <i className="fa-solid fa-paw" style={{ color: "#16a34a", marginRight: 8 }} />
+              Đăng nhật ký gửi bé #{boardingOrder.code}
+            </h3>
+            <form
+              className="ps-checkout-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const res = await fetch(`/api/orders/${boardingOrder.id}`, {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    action: "boarding_log",
+                    note: boardingNote,
+                    mediaUrl: boardingMedia?.url || "",
+                    mediaType: boardingMedia?.type || "image",
+                  }),
+                });
+                if (res.ok) {
+                  showNotice(`Đã gửi cập nhật nhật ký bé cưng cho đơn #${boardingOrder.code}!`);
+                  setBoardingOrder(null);
+                  loadAllOrders();
+                } else {
+                  const d = await res.json();
+                  showNotice(d.error || "Không thể đăng nhật ký.");
+                }
+              }}
+            >
+              <label>
+                Cập nhật tình trạng ăn uống / vui chơi hôm nay *
+                <textarea
+                  rows={3}
+                  required={!boardingMedia}
+                  placeholder="VD: Hôm nay bé ăn hết 2 bữa pate gà, đi dạo sân cỏ rất ngoan và ngủ ngon..."
+                  value={boardingNote}
+                  onChange={(e) => setBoardingNote(e.target.value)}
+                />
+              </label>
+              <div>
+                <label className="ps-review-upload-btn">
+                  <input
+                    type="file"
+                    accept="image/*,video/*"
+                    hidden
+                    disabled={uploadingBoarding}
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!f) return;
+                      const fd = new FormData();
+                      fd.append("files", f);
+                      setUploadingBoarding(true);
+                      try {
+                        const r = await fetch("/api/reviews/upload", { method: "POST", body: fd });
+                        const d = await r.json();
+                        if (r.ok && d.files?.[0]) {
+                          setBoardingMedia(d.files[0]);
+                        } else {
+                          showNotice(d.error || "Tải tệp thất bại.");
+                        }
+                      } finally {
+                        setUploadingBoarding(false);
+                      }
+                    }}
+                  />
+                  <i className="fa-solid fa-camera" />{" "}
+                  {uploadingBoarding ? "Đang tải..." : boardingMedia ? "Đã đính kèm 1 ảnh/video (Bấm để đổi)" : "Đính kèm Ảnh / Video bé cưng"}
+                </label>
+              </div>
+              <button type="submit" disabled={uploadingBoarding} className="ps-primary-cta">
+                Đăng nhật ký cho chủ xem
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Create Voucher Modal */}
       {voucherModalOpen && (
@@ -1034,6 +1354,26 @@ export default function AdminDashboardPage() {
                     placeholder="500g, 1.5kg, 3kg"
                     value={form.variantsText}
                     onChange={(e) => setForm({ ...form, variantsText: e.target.value })}
+                  />
+                </label>
+              </div>
+              <div className="ps-form-row">
+                <label>
+                  Kích cỡ (cách nhau dấu phẩy)
+                  <input
+                    type="text"
+                    placeholder="Size S, Size M, Size L"
+                    value={form.sizesText}
+                    onChange={(e) => setForm({ ...form, sizesText: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Màu sắc (cách nhau dấu phẩy)
+                  <input
+                    type="text"
+                    placeholder="Cam, Xanh dương, Đen, Hồng"
+                    value={form.colorsText}
+                    onChange={(e) => setForm({ ...form, colorsText: e.target.value })}
                   />
                 </label>
               </div>

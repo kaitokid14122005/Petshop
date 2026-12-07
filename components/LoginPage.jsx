@@ -32,6 +32,7 @@ export default function LoginPage() {
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [referralCode, setReferralCode] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
@@ -113,6 +114,7 @@ export default function LoginPage() {
           email: contactMethod === "email" ? email.trim() : "",
           phone: cleanPhone,
           password,
+          referralCode: referralCode.trim(),
         }),
       });
       const data = await res.json();
@@ -583,6 +585,23 @@ export default function LoginPage() {
                           {fieldErrors.confirmPassword}
                         </p>
                       )}
+                    </div>
+                  )}
+
+                  {mode === "register" && (
+                    <div className="ps-field">
+                      <label htmlFor="ps-reg-referral">Mã giới thiệu (không bắt buộc)</label>
+                      <div className="ps-input-box">
+                        <i className="fa-solid fa-gift ps-input-ico" />
+                        <input
+                          suppressHydrationWarning
+                          id="ps-reg-referral"
+                          type="text"
+                          placeholder="Nhập mã PET... hoặc SĐT bạn bè để nhận 20.000₫"
+                          value={referralCode}
+                          onChange={(e) => setReferralCode(e.target.value)}
+                        />
+                      </div>
                     </div>
                   )}
                 </div>

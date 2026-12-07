@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCart } from "../context/CartContext";
 import { formatVnd } from "../data/products";
 import { SHIPPING_METHODS, calculateShippingFee } from "../lib/shipping";
@@ -16,25 +17,31 @@ function getTodayIso() {
 }
 
 export default function CartDrawer() {
+  const router = useRouter();
   const {
     user,
     products,
     items,
+    selectedItems,
+    selectedCount,
+    selectedSubtotal,
     totalItems,
-    subtotal,
     isCartOpen,
     setIsCartOpen,
     updateQty,
     removeItem,
-    clearCart,
+    toggleItemSelected,
+    toggleAllSelected,
+    removeSelectedItems,
     refreshUser,
     refreshProducts,
     refreshVouchers,
     vouchers,
     appliedVoucher,
-    voucherDiscount,
+    computeVoucherDiscount,
     applyVoucherCode,
     removeVoucher,
+    pets,
     toast,
     showNotice,
   } = useCart();
@@ -52,39 +59,69 @@ export default function CartDrawer() {
 
   useEffect(() => {
     if (user) {
+      const defAddr =
+        (Array.isArray(user.addresses) && user.addresses.find((a) => a.isDefault)) ||
+        (Array.isArray(user.addresses) && user.addresses[0]) ||
+        null;
       setCustomer((prev) => ({
         ...prev,
-        name: prev.name || user.name || "",
-        phone: prev.phone || user.phone || "",
-        address: prev.address || user.address || "",
+        name: prev.name || defAddr?.recipientName || user.name || "",
+        phone: prev.phone || defAddr?.phone || user.phone || "",
+        address: prev.address || defAddr?.address || user.address || "",
       }));
+    } else {
+      setShowCheckout(false);
     }
   }, [user]);
 
+  // Auto-fill appointment date/slot from Boarding check-in date if present
+  useEffect(() => {
+    if (!showCheckout) return;
+    for (const it of selectedItems) {
+      const m = /(\d{4}-\d{2}-\d{2})\s*→\s*(\d{4}-\d{2}-\d{2})/.exec(it.variant || "");
+      if (m) {
+        setAppointment((prev) => ({
+          ...prev,
+          date: prev.date || m[1],
+          slot: prev.slot || "08:30",
+        }));
+        break;
+      }
+    }
+  }, [showCheckout, selectedItems]);
+
   const resolveItemGroup = (it) =>
     it.group || products?.find((p) => p.id === it.id)?.group || "DOG";
-  const hasService = items.some((it) => resolveItemGroup(it) === "SERVICE");
-  const hasPhysical = items.some((it) => resolveItemGroup(it) !== "SERVICE");
+  const hasSelected = selectedItems.length > 0;
+  const hasService = selectedItems.some((it) => resolveItemGroup(it) === "SERVICE");
+  const hasPhysical = selectedItems.some((it) => resolveItemGroup(it) !== "SERVICE");
   const isServiceOnly = hasService && !hasPhysical;
-  const physicalSubtotal = items
+  const physicalSubtotal = selectedItems
     .filter((it) => resolveItemGroup(it) !== "SERVICE")
     .reduce((s, it) => s + Number(it.price) * Number(it.qty), 0);
 
   const tier = user?.role === "customer" ? user.tier : null;
-  const shipCalc = isServiceOnly
+  const shipCalc = !hasSelected || isServiceOnly
     ? {
         method: { key: "AT_SHOP", shortLabel: "Tại Shop", freeThreshold: 0 },
         fee: 0,
         originalFee: 0,
         isFree: true,
       }
-    : calculateShippingFee(shippingMethod, physicalSubtotal || subtotal, tier);
-  const shippingFee = shipCalc.fee;
-  const tierDiscount = tier?.discountPercent ? Math.round((subtotal * tier.discountPercent) / 100) : 0;
-  const grandTotal = Math.max(0, subtotal + shippingFee - tierDiscount - voucherDiscount);
-  const freeShipProgress = shipCalc.isFree
+    : calculateShippingFee(shippingMethod, physicalSubtotal || selectedSubtotal, tier);
+  const shippingFee = hasSelected ? shipCalc.fee : 0;
+  const voucherDiscount = hasSelected
+    ? computeVoucherDiscount(appliedVoucher, selectedSubtotal, shippingFee)
+    : 0;
+  const tierDiscount = tier?.discountPercent ? Math.round((selectedSubtotal * tier.discountPercent) / 100) : 0;
+  const grandTotal = hasSelected
+    ? Math.max(0, selectedSubtotal + shippingFee - tierDiscount - voucherDiscount)
+    : 0;
+  const freeShipProgress = !hasSelected
+    ? 0
+    : shipCalc.isFree
     ? 100
-    : Math.min(100, Math.round((subtotal / shipCalc.method.freeThreshold) * 100));
+    : Math.min(100, Math.round((selectedSubtotal / shipCalc.method.freeThreshold) * 100));
 
   const handleApplyVoucher = async (codeOverride = null) => {
     const codeToTry = (codeOverride ?? voucherInput).trim().toUpperCase();
@@ -105,6 +142,18 @@ export default function CartDrawer() {
 
   const handlePlaceOrder = async (e) => {
     e.preventDefault();
+    if (!user) {
+      showNotice("Vui lòng đăng nhập tài khoản để đặt hàng!");
+      setShowCheckout(false);
+      setIsCartOpen(false);
+      router.push("/");
+      return;
+    }
+    if (selectedItems.length === 0) {
+      showNotice("Vui lòng tick chọn ít nhất 1 sản phẩm để đặt hàng!");
+      setShowCheckout(false);
+      return;
+    }
     if (!customer.name.trim() || !customer.phone.trim()) {
       showNotice("Vui lòng nhập đầy đủ Họ tên và Số điện thoại!");
       return;
@@ -124,7 +173,7 @@ export default function CartDrawer() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          items,
+          items: selectedItems,
           customer,
           shippingMethod: isServiceOnly ? "AT_SHOP" : shippingMethod,
           paymentMethod,
@@ -139,7 +188,7 @@ export default function CartDrawer() {
       }
 
       setPlacedOrder(data.order);
-      clearCart();
+      removeSelectedItems();
       removeVoucher();
       setVoucherInput("");
       refreshUser();
@@ -196,13 +245,15 @@ export default function CartDrawer() {
             {!placedOrder && (
               <div className="ps-freeship-bar">
                 <div className="ps-freeship-text">
-                  {subtotal >= FREE_SHIP_THRESHOLD ? (
+                  {!hasSelected ? (
+                    <span>Tick chọn sản phẩm bạn muốn đặt hàng bên dưới</span>
+                  ) : selectedSubtotal >= FREE_SHIP_THRESHOLD ? (
                     <span>
                       <i className="fa-solid fa-truck-fast" /> Tuyệt vời! Đơn hàng được <strong>Miễn phí vận chuyển</strong>
                     </span>
                   ) : (
                     <span>
-                      Mua thêm <strong>{formatVnd(FREE_SHIP_THRESHOLD - subtotal)}</strong> để được <strong>Freeship Đà Nẵng</strong>
+                      Mua thêm <strong>{formatVnd(FREE_SHIP_THRESHOLD - selectedSubtotal)}</strong> để được <strong>Freeship Đà Nẵng</strong>
                     </span>
                   )}
                 </div>
@@ -372,6 +423,32 @@ export default function CartDrawer() {
                       </div>
                       <label style={{ margin: 0 }}>
                         Thông tin bé cưng (Tên, giống, cân nặng, lưu ý)
+                        {pets?.length > 0 && (
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, margin: "6px 0" }}>
+                            {pets.map((pt) => {
+                              const summary = `${pt.name} (${pt.breed || (pt.species === "CAT" ? "Mèo" : "Chó")} • ${pt.weightKg}kg)${pt.notes ? " - " + pt.notes : ""}`;
+                              return (
+                                <button
+                                  key={pt.id}
+                                  type="button"
+                                  onClick={() => setAppointment({ ...appointment, petInfo: summary })}
+                                  style={{
+                                    fontSize: 11.5,
+                                    fontWeight: 700,
+                                    padding: "4px 9px",
+                                    borderRadius: 999,
+                                    border: "1px solid #c4b5fd",
+                                    background: "#ffffff",
+                                    color: "#6d28d9",
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  🐾 Chọn {pt.name} ({pt.weightKg}kg)
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                         <input
                           type="text"
                           placeholder="VD: Bé Miu - Poodle 4kg, hơi sợ máy sấy"
@@ -384,6 +461,41 @@ export default function CartDrawer() {
 
                   {hasPhysical && (
                     <>
+                      {Array.isArray(user?.addresses) && user.addresses.length > 0 && (
+                        <div style={{ marginBottom: 4 }}>
+                          <div style={{ fontSize: 12, fontWeight: 700, color: "#374151", marginBottom: 5 }}>
+                            Chọn nhanh từ Sổ địa chỉ:
+                          </div>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                            {user.addresses.map((ad) => (
+                              <button
+                                key={ad.id}
+                                type="button"
+                                onClick={() =>
+                                  setCustomer((prev) => ({
+                                    ...prev,
+                                    name: ad.recipientName || prev.name,
+                                    phone: ad.phone || prev.phone,
+                                    address: ad.address,
+                                  }))
+                                }
+                                style={{
+                                  fontSize: 11.5,
+                                  fontWeight: 700,
+                                  padding: "4px 10px",
+                                  borderRadius: 999,
+                                  border: customer.address === ad.address ? "1.5px solid #ff8c00" : "1px solid #d1d5db",
+                                  background: customer.address === ad.address ? "#fff7ed" : "#ffffff",
+                                  color: customer.address === ad.address ? "#ea580c" : "#374151",
+                                  cursor: "pointer",
+                                }}
+                              >
+                                📍 {ad.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                       <label>
                         Địa chỉ nhận hàng *
                         <input
@@ -398,7 +510,7 @@ export default function CartDrawer() {
                       <div className="ps-payment-methods">
                         <div className="ps-section-label">Hình thức giao hàng:</div>
                         {SHIPPING_METHODS.map((m) => {
-                          const calc = calculateShippingFee(m.key, physicalSubtotal || subtotal, tier);
+                          const calc = calculateShippingFee(m.key, physicalSubtotal || selectedSubtotal, tier);
                           const isSelected = shippingMethod === m.key;
                           return (
                             <label key={m.key} className={`ps-pay-option ${isSelected ? "active" : ""}`}>
@@ -520,8 +632,30 @@ export default function CartDrawer() {
                 </form>
               ) : (
                 <div className="ps-cart-list">
+                  <div className="ps-cart-select-all">
+                    <label className="ps-cart-check-label">
+                      <input
+                        type="checkbox"
+                        checked={items.length > 0 && selectedItems.length === items.length}
+                        onChange={(e) => toggleAllSelected(e.target.checked)}
+                      />
+                      <span>
+                        Chọn tất cả ({selectedItems.length}/{items.length} món • {selectedCount} sản phẩm)
+                      </span>
+                    </label>
+                  </div>
                   {items.map((it) => (
-                    <div key={it.key} className="ps-cart-item">
+                    <div
+                      key={it.key}
+                      className={`ps-cart-item ${it.selected === false ? "is-unselected" : ""}`}
+                    >
+                      <input
+                        type="checkbox"
+                        className="ps-cart-checkbox"
+                        checked={it.selected !== false}
+                        onChange={() => toggleItemSelected(it.key)}
+                        aria-label={`Chọn ${it.name}`}
+                      />
                       <img
                         src={it.image}
                         alt={it.name}
@@ -591,7 +725,7 @@ export default function CartDrawer() {
                     )}
                   </div>
                   {voucherError && <p className="ps-cart-voucher__err">{voucherError}</p>}
-                  {vouchers.length > 0 && !appliedVoucher && (
+                  {vouchers.length > 0 && !appliedVoucher && user?.settings?.notifPromo !== false && (
                     <div className="ps-voucher-chips">
                       {vouchers.slice(0, 4).map((v) => (
                         <button
@@ -609,8 +743,8 @@ export default function CartDrawer() {
                 </div>
 
                 <div className="ps-summary-row">
-                  <span>Tạm tính:</span>
-                  <span>{formatVnd(subtotal)}</span>
+                  <span>Tạm tính ({selectedCount} sản phẩm):</span>
+                  <span>{formatVnd(selectedSubtotal)}</span>
                 </div>
                 <div className="ps-summary-row">
                   <span>Phí giao hàng ({shipCalc.method.shortLabel}):</span>
@@ -634,7 +768,18 @@ export default function CartDrawer() {
                   <span>Tổng thanh toán:</span>
                   <strong>{formatVnd(grandTotal)}</strong>
                 </div>
-                {showCheckout ? (
+                {!user ? (
+                  <Link
+                    href="/"
+                    className="ps-primary-cta"
+                    onClick={() => {
+                      showNotice("Vui lòng đăng nhập để tiến hành đặt hàng!");
+                      setIsCartOpen(false);
+                    }}
+                  >
+                    <i className="fa-solid fa-right-to-bracket" /> Đăng nhập để đặt hàng
+                  </Link>
+                ) : showCheckout ? (
                   <button
                     type="submit"
                     form="ps-checkout-form"
@@ -648,9 +793,22 @@ export default function CartDrawer() {
                   <button
                     type="button"
                     className="ps-primary-cta"
-                    onClick={() => setShowCheckout(true)}
+                    disabled={!hasSelected}
+                    onClick={() => {
+                      if (!hasSelected) {
+                        showNotice("Vui lòng tick chọn ít nhất 1 sản phẩm để đặt hàng!");
+                        return;
+                      }
+                      setShowCheckout(true);
+                    }}
                   >
-                    Tiến hành đặt hàng <i className="fa-solid fa-arrow-right" />
+                    {hasSelected ? (
+                      <>
+                        Tiến hành đặt hàng ({selectedCount}) <i className="fa-solid fa-arrow-right" />
+                      </>
+                    ) : (
+                      "Chọn sản phẩm để đặt hàng"
+                    )}
                   </button>
                 )}
               </div>

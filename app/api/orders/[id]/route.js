@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import crypto from "crypto";
 import { ensureDb, getPool } from "../../../../lib/db";
 import { getSessionUser } from "../../../../lib/auth";
 import { calculateShippingFee } from "../../../../lib/shipping";
@@ -71,10 +72,24 @@ export async function PATCH(req, { params }) {
         nextStatus = "COMPLETED";
       }
 
+      const SHOP_ORIGIN = "Kho PetShop 129 Mỹ Thị, Ngũ Hành Sơn, Đà Nẵng";
+      const prevLocation = (existing.driver_location || "").trim();
+      const fromLocation =
+        (body.fromLocation || "").trim() || prevLocation || SHOP_ORIGIN;
+      const toLocation =
+        (body.toLocation || location || "").trim() ||
+        (nextStage === "PACKED"
+          ? SHOP_ORIGIN
+          : nextStage === "DELIVERED"
+          ? existing.customer_address
+          : existing.customer_address);
+
       const prevLogs = Array.isArray(existing.tracking_logs) ? existing.tracking_logs : [];
       const newLog = {
         stage: nextStage,
-        location: location || (nextStage === "PACKED" ? "Kho PetShop 129 Mỹ Thị, Đà Nẵng" : ""),
+        fromLocation,
+        toLocation,
+        location: toLocation,
         note,
         driverName,
         actor: user.name,
@@ -100,14 +115,171 @@ export async function PATCH(req, { params }) {
           driverName,
           driverPhone,
           driverPlate,
-          location,
+          toLocation,
           JSON.stringify(updatedLogs),
           id,
         ]
       );
 
+      // Tạo thông báo vận chuyển "Từ đâu -> Đến đâu" gửi cho khách hàng
+      const destination = existing.customer_address || "";
+      let notifMessage = "";
+      if (nextStage === "CONFIRMED") {
+        notifMessage = `Đơn #${existing.code} đã được xác nhận tại ${SHOP_ORIGIN}, chuẩn bị giao tới ${destination}.`;
+      } else if (nextStage === "PACKED") {
+        notifMessage = `Đơn #${existing.code} đã đóng gói xong tại ${fromLocation}, sẵn sàng giao tới ${destination}.`;
+      } else if (nextStage === "DELIVERED") {
+        notifMessage = `Đơn #${existing.code} đã giao thành công từ ${fromLocation} → ${destination}.`;
+      } else {
+        notifMessage = `Đơn #${existing.code} đang vận chuyển từ ${fromLocation} → ${toLocation}${
+          destination && toLocation !== destination ? ` (Đích: ${destination})` : ""
+        }.`;
+      }
+
+      const notifId = "ntf_" + crypto.randomBytes(6).toString("hex");
+      await client.query(
+        `INSERT INTO order_notifications (
+           id, user_id, customer_phone, order_id, order_code, stage,
+           from_location, to_location, destination, message
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [
+          notifId,
+          existing.user_id || null,
+          existing.customer_phone || "",
+          existing.id,
+          existing.code,
+          nextStage,
+          fromLocation,
+          toLocation,
+          destination,
+          notifMessage,
+        ]
+      );
+
       await client.query("COMMIT");
       return NextResponse.json({ success: true, order: rows[0] });
+    }
+
+    // Case 0b: Admin adding daily Boarding Diary log for pet hotel orders
+    if (body.action === "boarding_log") {
+      if (!isAdmin) {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error: "Chỉ Quản trị viên mới được đăng nhật ký gửi bé." }, { status: 403 });
+      }
+      const note = String(body.note || "").trim().slice(0, 500);
+      const mediaUrl = String(body.mediaUrl || "").trim();
+      const mediaType = body.mediaType === "video" ? "video" : "image";
+      if (!note && !mediaUrl) {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error: "Vui lòng nhập nội dung hoặc ảnh/video nhật ký." }, { status: 400 });
+      }
+      const prevLogs = Array.isArray(existing.boarding_logs) ? existing.boarding_logs : [];
+      const entry = {
+        id: "bd_" + crypto.randomBytes(4).toString("hex"),
+        note,
+        mediaUrl,
+        mediaType,
+        author: user.name || "Chuyên viên PetShop",
+        at: new Date().toISOString(),
+      };
+      const nextLogs = [entry, ...prevLogs].slice(0, 50);
+      await client.query(
+        "UPDATE orders SET boarding_logs = $1::jsonb, updated_at = NOW() WHERE id = $2",
+        [JSON.stringify(nextLogs), id]
+      );
+      await client.query("COMMIT");
+      return NextResponse.json({ success: true, entry });
+    }
+
+    // Case 0c: Customer confirming VietQR bank transfer or Admin verifying payment
+    if (body.action === "confirm_vietqr") {
+      if (!isAdmin && !checkOwnsOrder(existing, user)) {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error: "Không có quyền xác nhận đơn này." }, { status: 403 });
+      }
+      await client.query(
+        "UPDATE orders SET payment_confirmed_at = COALESCE(payment_confirmed_at, NOW()), updated_at = NOW() WHERE id = $1",
+        [id]
+      );
+      await client.query("COMMIT");
+      return NextResponse.json({ success: true });
+    }
+
+    // Case 0d: Customer submitting Return / Refund request on COMPLETED order
+    if (body.action === "return_request") {
+      if (!checkOwnsOrder(existing, user)) {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error: "Không có quyền yêu cầu đổi trả đơn này." }, { status: 403 });
+      }
+      if (existing.status !== "COMPLETED") {
+        await client.query("ROLLBACK");
+        return NextResponse.json(
+          { error: "Chỉ có thể gửi yêu cầu đổi trả / hoàn tiền cho đơn đã Hoàn thành." },
+          { status: 400 }
+        );
+      }
+      const reason = String(body.reason || "").trim().slice(0, 500);
+      if (!reason) {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error: "Vui lòng nhập lý do đổi trả / hoàn tiền." }, { status: 400 });
+      }
+      const reqObj = {
+        status: "PENDING",
+        reason,
+        createdAt: new Date().toISOString(),
+      };
+      await client.query(
+        "UPDATE orders SET return_request = $1::jsonb, updated_at = NOW() WHERE id = $2",
+        [JSON.stringify(reqObj), id]
+      );
+      await client.query("COMMIT");
+      return NextResponse.json({ success: true, returnRequest: reqObj });
+    }
+
+    // Case 0e: Admin approving / rejecting Return & Refund request (auto-refunds to PetShop Pay wallet if approved)
+    if (body.action === "resolve_return") {
+      if (!isAdmin) {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error: "Chỉ Quản trị viên mới được duyệt đổi trả." }, { status: 403 });
+      }
+      const curReq = existing.return_request;
+      if (!curReq || curReq.status !== "PENDING") {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error: "Đơn này không có yêu cầu đổi trả đang chờ duyệt." }, { status: 400 });
+      }
+      const decision = body.decision === "APPROVED" ? "APPROVED" : "REJECTED";
+      const adminNote = String(body.adminNote || "").trim().slice(0, 300);
+      const updatedReq = {
+        ...curReq,
+        status: decision,
+        adminNote,
+        resolvedAt: new Date().toISOString(),
+      };
+      await client.query(
+        "UPDATE orders SET return_request = $1::jsonb, updated_at = NOW() WHERE id = $2",
+        [JSON.stringify(updatedReq), id]
+      );
+      if (decision === "APPROVED" && existing.user_id && Number(existing.total) > 0) {
+        const refundAmt = Number(existing.total);
+        const uRes = await client.query(
+          "UPDATE users SET wallet_balance = wallet_balance + $1 WHERE id = $2 RETURNING wallet_balance",
+          [refundAmt, existing.user_id]
+        );
+        if (uRes.rowCount > 0) {
+          await client.query(
+            `INSERT INTO wallet_transactions (user_id, type, amount, balance_after, note)
+             VALUES ($1, 'REFUND', $2, $3, $4)`,
+            [
+              existing.user_id,
+              refundAmt,
+              Number(uRes.rows[0].wallet_balance),
+              `Hoàn tiền duyệt đổi trả đơn #${existing.code}`,
+            ]
+          );
+        }
+      }
+      await client.query("COMMIT");
+      return NextResponse.json({ success: true, returnRequest: updatedReq });
     }
 
     // Case 1: Customer modifying a PENDING order (shipping method / payment method / spa appointment)
@@ -282,14 +454,26 @@ export async function PATCH(req, { params }) {
     // Restore product stock, voucher usage & refund PetShop Pay once when transitioning to CANCELLED
     if (status === "CANCELLED" && existing.status !== "CANCELLED") {
       const itemsRes = await client.query(
-        "SELECT product_id, qty FROM order_items WHERE order_id = $1 AND product_id IS NOT NULL",
+        `SELECT oi.product_id, oi.qty, p.product_group, p.sub_category
+         FROM order_items oi
+         LEFT JOIN products p ON p.id = oi.product_id
+         WHERE oi.order_id = $1 AND oi.product_id IS NOT NULL`,
         [id]
       );
       for (const it of itemsRes.rows) {
-        await client.query(
-          "UPDATE products SET stock = stock + $1, sold = GREATEST(0, sold - $1) WHERE id = $2",
-          [Number(it.qty), it.product_id]
-        );
+        if (it.product_group === "SERVICE") {
+          const isBoardingItem = String(it.sub_category || "").includes("Khách sạn");
+          const soldDecrement = isBoardingItem ? 1 : Number(it.qty);
+          await client.query(
+            "UPDATE products SET sold = GREATEST(0, sold - $1) WHERE id = $2",
+            [soldDecrement, it.product_id]
+          );
+        } else {
+          await client.query(
+            "UPDATE products SET stock = stock + $1, sold = GREATEST(0, sold - $1) WHERE id = $2",
+            [Number(it.qty), it.product_id]
+          );
+        }
       }
       if (existing.voucher_code) {
         await client.query(

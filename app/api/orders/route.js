@@ -59,6 +59,9 @@ async function hydrateOrdersWithItems(pool, orderRows) {
       location: o.driver_location || "",
       logs: Array.isArray(o.tracking_logs) ? o.tracking_logs : [],
     },
+    boardingLogs: Array.isArray(o.boarding_logs) ? o.boarding_logs : [],
+    returnRequest: o.return_request || null,
+    paymentConfirmedAt: o.payment_confirmed_at || null,
     voucherCode: o.voucher_code || "",
     discount: Number(o.discount || 0),
     total: Number(o.total),
@@ -115,7 +118,13 @@ export async function POST(req) {
   await ensureDb();
   const pool = getPool();
   const user = await getSessionUser();
-  if (user?.role === "admin" || user?.role === "shipper") {
+  if (!user) {
+    return NextResponse.json(
+      { error: "Vui lòng đăng nhập tài khoản khách hàng để đặt hàng." },
+      { status: 401 }
+    );
+  }
+  if (user.role === "admin" || user.role === "shipper") {
     return NextResponse.json(
       { error: "Tài khoản Quản trị / Tài xế không thể đặt mua hàng." },
       { status: 403 }
@@ -138,6 +147,7 @@ export async function POST(req) {
     await client.query("BEGIN");
 
     let hasService = false;
+    let hasSpaAppointmentService = false;
     let hasPhysical = false;
     let physicalSubtotal = 0;
 
@@ -145,28 +155,37 @@ export async function POST(req) {
     const sortedItems = [...items].sort((a, b) => String(a.id).localeCompare(String(b.id)));
     for (const item of sortedItems) {
       const pRes = await client.query(
-        "SELECT id, name, stock, product_group FROM products WHERE id = $1 FOR UPDATE",
+        "SELECT id, name, stock, product_group, sub_category FROM products WHERE id = $1 FOR UPDATE",
         [item.id]
       );
       if (pRes.rowCount > 0) {
         const prod = pRes.rows[0];
         if (prod.product_group === "SERVICE") {
           hasService = true;
+          const isBoardingItem = String(prod.sub_category || "").includes("Khách sạn");
+          if (!isBoardingItem) {
+            hasSpaAppointmentService = true;
+          }
+          const soldIncrement = isBoardingItem ? 1 : Number(item.qty);
+          await client.query(
+            "UPDATE products SET sold = sold + $1 WHERE id = $2",
+            [soldIncrement, item.id]
+          );
         } else {
           hasPhysical = true;
           physicalSubtotal += Number(item.price) * Number(item.qty);
-        }
-        if (prod.stock < item.qty) {
-          await client.query("ROLLBACK");
-          return NextResponse.json(
-            { error: `Sản phẩm "${prod.name}" chỉ còn ${prod.stock} món trong kho.` },
-            { status: 400 }
+          if (prod.stock < item.qty) {
+            await client.query("ROLLBACK");
+            return NextResponse.json(
+              { error: `Sản phẩm "${prod.name}" chỉ còn ${prod.stock} món trong kho.` },
+              { status: 400 }
+            );
+          }
+          await client.query(
+            "UPDATE products SET stock = stock - $1, sold = sold + $1 WHERE id = $2",
+            [Number(item.qty), item.id]
           );
         }
-        await client.query(
-          "UPDATE products SET stock = stock - $1, sold = sold + $1 WHERE id = $2",
-          [Number(item.qty), item.id]
-        );
       } else {
         if (item.group === "SERVICE") {
           hasService = true;
@@ -193,6 +212,26 @@ export async function POST(req) {
         { error: "Vui lòng chọn Ngày hẹn và Khung giờ mang bé tới Shop." },
         { status: 400 }
       );
+    }
+
+    // Check Spa slot capacity (max 3 bookings per date + slot)
+    if (hasSpaAppointmentService && appointment?.date?.trim() && appointment?.slot?.trim()) {
+      const slotRes = await client.query(
+        `SELECT COUNT(*)::int AS cnt FROM orders
+         WHERE appointment_date = $1
+           AND appointment_slot = $2
+           AND status <> 'CANCELLED'`,
+        [appointment.date.trim(), appointment.slot.trim()]
+      );
+      if (Number(slotRes.rows[0]?.cnt || 0) >= 3) {
+        await client.query("ROLLBACK");
+        return NextResponse.json(
+          {
+            error: `Khung giờ ${appointment.slot.trim()} ngày ${appointment.date.trim()} đã đủ 3 bé đặt lịch. Vui lòng chọn khung giờ khác!`,
+          },
+          { status: 400 }
+        );
+      }
     }
 
     const subtotal = items.reduce((s, it) => s + Number(it.price) * Number(it.qty), 0);

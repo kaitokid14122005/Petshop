@@ -24,21 +24,24 @@ const SORT_OPTIONS = [
 
 export default function ShopPage() {
   const searchParams = useSearchParams();
-  const { products } = useCart();
+  const { products, wishlistIds } = useCart();
   const [selectedGroup, setSelectedGroup] = useState("ALL");
   const [selectedSub, setSelectedSub] = useState("");
   const [priceRange, setPriceRange] = useState("ALL");
   const [sortBy, setSortBy] = useState("popular");
   const [searchQuery, setSearchQuery] = useState("");
+  const [onlyWishlist, setOnlyWishlist] = useState(false);
 
   useEffect(() => {
     const g = searchParams.get("group");
     const sub = searchParams.get("sub");
     const q = searchParams.get("q");
+    const wl = searchParams.get("wishlist");
     if (g) setSelectedGroup(g.toUpperCase());
     else setSelectedGroup("ALL");
     setSelectedSub(sub || "");
     if (q !== null) setSearchQuery(q);
+    setOnlyWishlist(wl === "1");
   }, [searchParams]);
 
   const availableSubCategories = useMemo(() => {
@@ -51,6 +54,10 @@ export default function ShopPage() {
 
   const filteredProducts = useMemo(() => {
     let list = [...products];
+
+    if (onlyWishlist) {
+      list = list.filter((p) => wishlistIds?.includes(p.id));
+    }
 
     if (selectedGroup !== "ALL") {
       list = list.filter((p) => p.group === selectedGroup);
@@ -95,7 +102,7 @@ export default function ShopPage() {
     }
 
     return list;
-  }, [products, selectedGroup, selectedSub, searchQuery, priceRange, sortBy]);
+  }, [products, onlyWishlist, wishlistIds, selectedGroup, selectedSub, searchQuery, priceRange, sortBy]);
 
   const resetFilters = () => {
     setSelectedGroup("ALL");
@@ -201,8 +208,26 @@ export default function ShopPage() {
         <section className="ps-shop-main">
           {/* Toolbar */}
           <div className="ps-shop-toolbar">
-            <div className="ps-toolbar-left">
-              <strong>{filteredProducts.length}</strong> sản phẩm phù hợp
+            <div className="ps-toolbar-left" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <span>
+                <strong>{filteredProducts.length}</strong> sản phẩm phù hợp
+              </span>
+              <button
+                type="button"
+                onClick={() => setOnlyWishlist((v) => !v)}
+                style={{
+                  padding: "5px 12px",
+                  borderRadius: 999,
+                  border: onlyWishlist ? "1.5px solid #dc2626" : "1px solid #d1d5db",
+                  background: onlyWishlist ? "#fef2f2" : "#ffffff",
+                  color: onlyWishlist ? "#dc2626" : "#374151",
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                <i className={`${onlyWishlist ? "fa-solid" : "fa-regular"} fa-heart`} /> Yêu thích ({wishlistIds?.length || 0})
+              </button>
               {(selectedGroup !== "ALL" || selectedSub || priceRange !== "ALL" || searchQuery) && (
                 <button type="button" className="ps-clear-filter" onClick={resetFilters}>
                   <i className="fa-solid fa-rotate-left" /> Xóa bộ lọc

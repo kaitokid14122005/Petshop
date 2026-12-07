@@ -5,6 +5,26 @@ import { PRODUCTS as INITIAL_PRODUCTS } from "../data/products";
 
 const CartContext = createContext(null);
 const STORAGE_KEY = "petshop_dn_cart_v1";
+const WISHLIST_STORAGE_KEY = "petshop_dn_wishlist_v1";
+
+export function computeVoucherDiscountForCart(voucher, sub, actualShipFee = 25000) {
+  if (!voucher || sub <= 0) return 0;
+  if (sub < (voucher.minOrder || 0)) return 0;
+  if (voucher.discountType === "PERCENT") {
+    let d = Math.round((sub * voucher.discountValue) / 100);
+    if (voucher.maxDiscount) d = Math.min(d, voucher.maxDiscount);
+    return Math.min(d, sub);
+  }
+  if (voucher.discountType === "FIXED") {
+    return Math.min(voucher.discountValue, sub);
+  }
+  if (voucher.discountType === "FREESHIP") {
+    let d = Math.min(voucher.discountValue || actualShipFee, actualShipFee);
+    if (voucher.maxDiscount) d = Math.min(d, voucher.maxDiscount);
+    return Math.max(0, d);
+  }
+  return 0;
+}
 
 export function CartProvider({ children }) {
   const [items, setItems] = useState([]);
@@ -15,6 +35,8 @@ export function CartProvider({ children }) {
   const [products, setProducts] = useState(INITIAL_PRODUCTS);
   const [vouchers, setVouchers] = useState([]);
   const [appliedVoucher, setAppliedVoucher] = useState(null);
+  const [wishlistIds, setWishlistIds] = useState([]);
+  const [pets, setPets] = useState([]);
 
   const refreshUser = useCallback(async () => {
     try {
@@ -50,10 +72,45 @@ export function CartProvider({ children }) {
     } catch {}
   }, []);
 
+  const refreshPets = useCallback(async () => {
+    try {
+      const res = await fetch("/api/pets", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        setPets(Array.isArray(data.pets) ? data.pets : []);
+      }
+    } catch {}
+  }, []);
+
+  const refreshWishlist = useCallback(async () => {
+    try {
+      const res = await fetch("/api/wishlist", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.productIds)) {
+          setWishlistIds(data.productIds);
+          return;
+        }
+      }
+    } catch {}
+  }, []);
+
   useEffect(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) setItems(JSON.parse(raw));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setItems(parsed.map((it) => ({ ...it, selected: it.selected !== false })));
+        }
+      }
+    } catch {}
+    try {
+      const rawWish = localStorage.getItem(WISHLIST_STORAGE_KEY);
+      if (rawWish) {
+        const parsedWish = JSON.parse(rawWish);
+        if (Array.isArray(parsedWish)) setWishlistIds(parsedWish);
+      }
     } catch {}
     refreshUser();
     refreshProducts();
@@ -61,14 +118,48 @@ export function CartProvider({ children }) {
   }, [refreshUser, refreshProducts, refreshVouchers]);
 
   useEffect(() => {
+    if (user) {
+      refreshPets();
+      refreshWishlist();
+    } else {
+      setPets([]);
+    }
+  }, [user, refreshPets, refreshWishlist]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
     } catch {}
   }, [items]);
 
-  const showNotice = (msg) => {
-    setToast(msg);
-    setTimeout(() => setToast(""), 3000);
+  const showNotice = useCallback(
+    (msg, force = false) => {
+      if (!force && user?.settings?.notifSound === false) return;
+      setToast(msg);
+      setTimeout(() => setToast(""), 3000);
+    },
+    [user?.settings?.notifSound]
+  );
+
+  const toggleWishlist = async (productId) => {
+    const exists = wishlistIds.includes(productId);
+    const next = exists
+      ? wishlistIds.filter((id) => id !== productId)
+      : [productId, ...wishlistIds];
+    setWishlistIds(next);
+    try {
+      localStorage.setItem(WISHLIST_STORAGE_KEY, JSON.stringify(next));
+    } catch {}
+    if (user) {
+      try {
+        await fetch("/api/wishlist", {
+          method: exists ? "DELETE" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ productId }),
+        });
+      } catch {}
+    }
+    showNotice(exists ? "Đã bỏ khỏi danh sách yêu thích." : "Đã lưu vào danh sách yêu thích ❤️");
   };
 
   const logout = async () => {
@@ -82,19 +173,26 @@ export function CartProvider({ children }) {
   const addToCart = (product, variant = null, qty = 1) => {
     if (user?.role === "admin") {
       showNotice("Tài khoản Quản trị viên không thể thêm sản phẩm vào giỏ hàng.");
-      return;
+      return false;
     }
     if (product.stock !== undefined && product.stock <= 0) {
       showNotice(`Sản phẩm "${product.name}" hiện đang tạm hết hàng!`);
-      return;
+      return false;
     }
-    const chosenVariant = variant || product.variants?.[0] || "Tiêu chuẩn";
+    const defaultVariant = [
+      product.variants?.[0] || "Tiêu chuẩn",
+      product.sizes?.[0] || "",
+      product.colors?.[0] ? `Màu: ${product.colors[0]}` : "",
+    ]
+      .filter(Boolean)
+      .join(" • ");
+    const chosenVariant = variant || defaultVariant;
     const key = `${product.id}__${chosenVariant}`;
     setItems((prev) => {
       const existing = prev.find((it) => it.key === key);
       if (existing) {
         return prev.map((it) =>
-          it.key === key ? { ...it, qty: it.qty + qty } : it
+          it.key === key ? { ...it, qty: it.qty + qty, selected: true } : it
         );
       }
       return [
@@ -109,10 +207,58 @@ export function CartProvider({ children }) {
           fallbackImg: product.fallbackImg,
           variant: chosenVariant,
           qty,
+          selected: true,
         },
       ];
     });
     showNotice(`Đã thêm "${product.name}" vào giỏ hàng!`);
+    return true;
+  };
+
+  const buyNow = (product, variant = null, qty = 1) => {
+    if (user?.role === "admin") {
+      showNotice("Tài khoản Quản trị viên không thể đặt mua sản phẩm.");
+      return false;
+    }
+    if (product.stock !== undefined && product.stock <= 0) {
+      showNotice(`Sản phẩm "${product.name}" hiện đang tạm hết hàng!`);
+      return false;
+    }
+    const defaultVariant = [
+      product.variants?.[0] || "Tiêu chuẩn",
+      product.sizes?.[0] || "",
+      product.colors?.[0] ? `Màu: ${product.colors[0]}` : "",
+    ]
+      .filter(Boolean)
+      .join(" • ");
+    const chosenVariant = variant || defaultVariant;
+    const key = `${product.id}__${chosenVariant}`;
+    setItems((prev) => {
+      const existing = prev.find((it) => it.key === key);
+      const unselectedOthers = prev.map((it) => ({ ...it, selected: false }));
+      if (existing) {
+        return unselectedOthers.map((it) =>
+          it.key === key ? { ...it, qty: it.qty + qty, selected: true } : it
+        );
+      }
+      return [
+        ...unselectedOthers,
+        {
+          key,
+          id: product.id,
+          name: product.name,
+          group: product.group || "DOG",
+          price: product.price,
+          image: product.image,
+          fallbackImg: product.fallbackImg,
+          variant: chosenVariant,
+          qty,
+          selected: true,
+        },
+      ];
+    });
+    setIsCartOpen(true);
+    return true;
   };
 
   const updateQty = (key, delta) => {
@@ -129,6 +275,20 @@ export function CartProvider({ children }) {
 
   const clearCart = () => setItems([]);
 
+  const toggleItemSelected = (key) => {
+    setItems((prev) =>
+      prev.map((it) => (it.key === key ? { ...it, selected: it.selected === false } : it))
+    );
+  };
+
+  const toggleAllSelected = (checked) => {
+    setItems((prev) => prev.map((it) => ({ ...it, selected: Boolean(checked) })));
+  };
+
+  const removeSelectedItems = () => {
+    setItems((prev) => prev.filter((it) => it.selected === false));
+  };
+
   const totalItems = useMemo(
     () => items.reduce((sum, it) => sum + it.qty, 0),
     [items]
@@ -139,23 +299,25 @@ export function CartProvider({ children }) {
     [items]
   );
 
+  const selectedItems = useMemo(
+    () => items.filter((it) => it.selected !== false),
+    [items]
+  );
+
+  const selectedCount = useMemo(
+    () => selectedItems.reduce((sum, it) => sum + it.qty, 0),
+    [selectedItems]
+  );
+
+  const selectedSubtotal = useMemo(
+    () => selectedItems.reduce((sum, it) => sum + it.price * it.qty, 0),
+    [selectedItems]
+  );
+
   const voucherDiscount = useMemo(() => {
-    if (!appliedVoucher || subtotal <= 0) return 0;
-    if (subtotal < (appliedVoucher.minOrder || 0)) return 0;
-    const shippingFee = subtotal >= 300000 ? 0 : 25000;
-    if (appliedVoucher.discountType === "PERCENT") {
-      let d = Math.round((subtotal * appliedVoucher.discountValue) / 100);
-      if (appliedVoucher.maxDiscount) d = Math.min(d, appliedVoucher.maxDiscount);
-      return Math.min(d, subtotal);
-    }
-    if (appliedVoucher.discountType === "FIXED") {
-      return Math.min(appliedVoucher.discountValue, subtotal);
-    }
-    if (appliedVoucher.discountType === "FREESHIP") {
-      return Math.min(appliedVoucher.discountValue || shippingFee, shippingFee);
-    }
-    return 0;
-  }, [appliedVoucher, subtotal]);
+    const defaultShip = selectedSubtotal >= 300000 ? 0 : 25000;
+    return computeVoucherDiscountForCart(appliedVoucher, selectedSubtotal, defaultShip);
+  }, [appliedVoucher, selectedSubtotal]);
 
   const applyVoucherCode = async (code, overrideSubtotal = null) => {
     const clean = (code || "").trim().toUpperCase();
@@ -164,7 +326,7 @@ export function CartProvider({ children }) {
       const res = await fetch("/api/vouchers/apply", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: clean, subtotal: overrideSubtotal ?? subtotal }),
+        body: JSON.stringify({ code: clean, subtotal: overrideSubtotal ?? selectedSubtotal }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -194,9 +356,17 @@ export function CartProvider({ children }) {
         appliedVoucher,
         setAppliedVoucher,
         voucherDiscount,
+        computeVoucherDiscount: computeVoucherDiscountForCart,
         applyVoucherCode,
         removeVoucher,
+        wishlistIds,
+        toggleWishlist,
+        pets,
+        refreshPets,
         items,
+        selectedItems,
+        selectedCount,
+        selectedSubtotal,
         totalItems,
         subtotal,
         isCartOpen,
@@ -204,9 +374,13 @@ export function CartProvider({ children }) {
         quickViewProduct,
         setQuickViewProduct,
         addToCart,
+        buyNow,
         updateQty,
         removeItem,
         clearCart,
+        toggleItemSelected,
+        toggleAllSelected,
+        removeSelectedItems,
         toast,
         showNotice,
       }}

@@ -27,13 +27,16 @@ const STATUS_META = {
 };
 
 export default function OrderHistoryPage() {
-  const { user, refreshUser, refreshProducts, showNotice } = useCart();
+  const { user, products, addToCart, setIsCartOpen, refreshUser, refreshProducts, showNotice } = useCart();
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [cancellingId, setCancellingId] = useState(null);
   const [cancelModalOrder, setCancelModalOrder] = useState(null);
   const [selectedCancelReason, setSelectedCancelReason] = useState(CANCEL_REASONS[0]);
   const [customCancelReason, setCustomCancelReason] = useState("");
+  const [returnModalOrder, setReturnModalOrder] = useState(null);
+  const [returnReason, setReturnReason] = useState("");
+  const [submittingReturn, setSubmittingReturn] = useState(false);
 
   const [editModalOrder, setEditModalOrder] = useState(null);
   const [editShippingMethod, setEditShippingMethod] = useState("FAST");
@@ -68,6 +71,152 @@ export default function OrderHistoryPage() {
     setSelectedCancelReason(CANCEL_REASONS[0]);
     setCustomCancelReason("");
   };
+
+  const handleReorder = (ord) => {
+    let added = 0;
+    for (const it of ord.items || []) {
+      const catalogProd = products?.find((p) => p.id === it.id);
+      const prodObj = catalogProd || {
+        id: it.id || it.key,
+        name: it.name,
+        price: it.price,
+        image: "/asset/images/anhthucan.png",
+        group: "DOG",
+      };
+      if (addToCart(prodObj, it.variant, it.qty)) added++;
+    }
+    if (added > 0) {
+      setIsCartOpen(true);
+    }
+  };
+
+  const handleConfirmVietQr = async (ord) => {
+    try {
+      const res = await fetch(`/api/orders/${ord.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "confirm_vietqr" }),
+      });
+      if (res.ok) {
+        showNotice(`Đã gửi xác nhận chuyển khoản cho đơn #${ord.code}!`);
+        loadOrders();
+      }
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    }
+  };
+
+  const handleSubmitReturn = async (e) => {
+    e.preventDefault();
+    if (!returnModalOrder || !returnReason.trim()) return;
+    setSubmittingReturn(true);
+    try {
+      const res = await fetch(`/api/orders/${returnModalOrder.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "return_request", reason: returnReason.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showNotice(data.error || "Không thể gửi yêu cầu đổi trả.");
+        return;
+      }
+      showNotice(`Đã gửi yêu cầu đổi trả cho đơn #${returnModalOrder.code}!`);
+      setReturnModalOrder(null);
+      setReturnReason("");
+      loadOrders();
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setSubmittingReturn(false);
+    }
+  };
+
+  const handlePrintInvoice = (ord) => {
+    const win = window.open("", "_blank", "width=760,height=840");
+    if (!win) return;
+    const rowsHtml = (ord.items || [])
+      .map(
+        (it, idx) => `
+        <tr>
+          <td>${idx + 1}</td>
+          <td><strong>${it.name}</strong><br/><small>${it.variant || ""}</small></td>
+          <td style="text-align:center">${it.qty}</td>
+          <td style="text-align:right">${formatVnd(it.price)}</td>
+          <td style="text-align:right">${formatVnd(it.price * it.qty)}</td>
+        </tr>`
+      )
+      .join("");
+    win.document.write(`<!doctype html>
+      <html lang="vi">
+      <head>
+        <meta charset="utf-8"/>
+        <title>Hóa đơn #${ord.code} - PetShop Đà Nẵng</title>
+        <style>
+          body { font-family: Arial, sans-serif; padding: 28px; color: #111827; }
+          .head { display: flex; justify-content: space-between; border-bottom: 2px solid #ff8c00; padding-bottom: 14px; margin-bottom: 18px; }
+          h1 { margin: 0; color: #ea580c; font-size: 22px; }
+          table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px; }
+          th, td { border: 1px solid #e5e7eb; padding: 9px 10px; }
+          th { background: #fff7ed; text-align: left; }
+          .sum { text-align: right; font-size: 14px; line-height: 1.8; }
+          .total { font-size: 18px; color: #ea580c; font-weight: bold; }
+          @media print { .no-print { display: none; } }
+        </style>
+      </head>
+      <body>
+        <div class="head">
+          <div>
+            <h1>PETSHOP ĐÀ NẴNG</h1>
+            <div>129 Mỹ Thị, Khuê Mỹ, Ngũ Hành Sơn, Đà Nẵng</div>
+            <div>Hotline: 0961 218 015</div>
+          </div>
+          <div style="text-align:right">
+            <strong>HÓA ĐƠN BÁN HÀNG</strong><br/>
+            Mã đơn: <strong>#${ord.code}</strong><br/>
+            Ngày đặt: ${new Date(ord.createdAt).toLocaleString("vi-VN")}
+          </div>
+        </div>
+        <div>
+          <strong>Khách hàng:</strong> ${ord.customer?.name || ""} — ${ord.customer?.phone || ""}<br/>
+          <strong>Địa chỉ:</strong> ${ord.customer?.address || ""}<br/>
+          <strong>Thanh toán:</strong> ${ord.paymentMethod}
+        </div>
+        <table>
+          <thead>
+            <tr><th>#</th><th>Sản phẩm / Dịch vụ</th><th style="text-align:center">SL</th><th style="text-align:right">Đơn giá</th><th style="text-align:right">Thành tiền</th></tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <div class="sum">
+          <div>Tạm tính: ${formatVnd(ord.subtotal)}</div>
+          <div>Phí vận chuyển: ${ord.shippingFee === 0 ? "Miễn phí" : formatVnd(ord.shippingFee)}</div>
+          ${ord.discount > 0 ? `<div>Giảm giá: -${formatVnd(ord.discount)}</div>` : ""}
+          <div class="total">TỔNG THANH TOÁN: ${formatVnd(ord.total)}</div>
+        </div>
+        <div class="no-print" style="margin-top:20px;text-align:right">
+          <button onclick="window.print()" style="background:#ff8c00;color:#fff;border:none;padding:10px 18px;border-radius:8px;font-weight:bold;cursor:pointer">In / Lưu PDF</button>
+        </div>
+      </body></html>`);
+    win.document.close();
+  };
+
+  const refillItems = (() => {
+    const map = new Map();
+    for (const ord of orders) {
+      if (ord.status === "CANCELLED") continue;
+      for (const it of ord.items || []) {
+        if (/hạt|pate|súp|cát|thức ăn|thịt/i.test(it.name || "") && !map.has(it.id || it.name)) {
+          const daysAgo = Math.max(
+            0,
+            Math.floor((Date.now() - new Date(ord.createdAt).getTime()) / (24 * 3600 * 1000))
+          );
+          map.set(it.id || it.name, { item: it, daysAgo, cycleDays: 30 });
+        }
+      }
+    }
+    return Array.from(map.values()).slice(0, 3);
+  })();
 
   const handleConfirmCancelOrder = async (e) => {
     e.preventDefault();
@@ -300,6 +449,70 @@ export default function OrderHistoryPage() {
               </div>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+                {refillItems.length > 0 && (
+                  <div
+                    style={{
+                      background: "#fff7ed",
+                      border: "1px solid #fdba74",
+                      borderRadius: 16,
+                      padding: "14px 18px",
+                    }}
+                  >
+                    <div style={{ fontWeight: 800, color: "#9a3412", fontSize: 14.5, marginBottom: 8 }}>
+                      <i className="fa-solid fa-clock-rotate-left" style={{ marginRight: 6 }} />
+                      Nhắc mua định kỳ (Chu kỳ 30 ngày cho thức ăn &amp; cát vệ sinh)
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                      {refillItems.map(({ item, daysAgo, cycleDays }, idx) => {
+                        const remain = Math.max(0, cycleDays - daysAgo);
+                        return (
+                          <div
+                            key={idx}
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              gap: 10,
+                              flexWrap: "wrap",
+                              background: "#ffffff",
+                              padding: "8px 12px",
+                              borderRadius: 10,
+                              border: "1px solid #fed7aa",
+                            }}
+                          >
+                            <div style={{ fontSize: 13 }}>
+                              <strong>{item.name}</strong> ({item.variant}) •{" "}
+                              <span style={{ color: remain <= 5 ? "#dc2626" : "#6b7280" }}>
+                                {daysAgo === 0
+                                  ? "Vừa mua hôm nay"
+                                  : remain === 0
+                                  ? `Đã ${daysAgo} ngày — Đến kỳ mua thêm!`
+                                  : `Đã mua ${daysAgo} ngày trước (dự kiến còn ~${remain} ngày)`}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="ps-buy-btn"
+                              onClick={() => {
+                                const prod = products?.find((p) => p.id === item.id) || {
+                                  id: item.id,
+                                  name: item.name,
+                                  price: item.price,
+                                  image: "/asset/images/anhthucan.png",
+                                  group: "DOG",
+                                };
+                                addToCart(prod, item.variant, item.qty);
+                                setIsCartOpen(true);
+                              }}
+                            >
+                              <i className="fa-solid fa-rotate-right" style={{ marginRight: 5 }} /> Mua lại
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
             {orders.map((ord) => {
               const isSvc = ord.orderType === "SERVICE";
               const st = STATUS_META[ord.status] || STATUS_META.PENDING;
@@ -461,20 +674,29 @@ export default function OrderHistoryPage() {
                         })}
                       </div>
 
-                      {ord.delivery?.location && (
-                        <div style={{ marginTop: 10, fontSize: 12.5, color: "#1e3a8a", fontWeight: 600 }}>
-                          <i className="fa-solid fa-location-crosshairs" style={{ marginRight: 6, color: "#C2410C" }} />
-                          Vị trí hiện tại: {ord.delivery.location}
-                        </div>
-                      )}
+                      <div style={{ marginTop: 10, fontSize: 12.5, color: "#1e3a8a", fontWeight: 600, display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                        <i className="fa-solid fa-route" style={{ color: "#C2410C" }} />
+                        <span>
+                          Tuyến vận chuyển:{" "}
+                          {ord.delivery?.logs?.[0]?.fromLocation || "Kho PetShop 129 Mỹ Thị, Ngũ Hành Sơn"}
+                          {" → "}
+                          <strong style={{ color: "#C2410C" }}>
+                            {ord.delivery?.location || ord.customer?.address}
+                          </strong>
+                        </span>
+                      </div>
 
                       {ord.delivery?.logs?.length > 0 && (
                         <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px dashed #cbd5e1", display: "flex", flexDirection: "column", gap: 4 }}>
-                          {ord.delivery.logs.slice(0, 4).map((lg, i) => (
+                          {ord.delivery.logs.slice(0, 5).map((lg, i) => (
                             <div key={i} style={{ fontSize: 12, color: "#475569", display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                               <span>
                                 • <strong>{getDeliveryStageMeta(lg.stage).label}</strong>
-                                {lg.location ? ` — ${lg.location}` : ""}
+                                {lg.fromLocation && lg.toLocation
+                                  ? ` — Từ ${lg.fromLocation} → ${lg.toLocation}`
+                                  : lg.location
+                                  ? ` — ${lg.location}`
+                                  : ""}
                                 {lg.note ? ` (${lg.note})` : ""}
                               </span>
                               <span style={{ color: "#94a3b8", fontSize: 11.5 }}>
@@ -533,6 +755,119 @@ export default function OrderHistoryPage() {
                     </div>
                   )}
 
+                  {/* Nhật ký gửi bé (Boarding Diary) */}
+                  {Array.isArray(ord.boardingLogs) && ord.boardingLogs.length > 0 && (
+                    <div
+                      style={{
+                        marginBottom: 12,
+                        padding: "12px 14px",
+                        borderRadius: 12,
+                        background: "#f0fdf4",
+                        border: "1px solid #86efac",
+                      }}
+                    >
+                      <div style={{ fontWeight: 800, fontSize: 13.5, color: "#166534", marginBottom: 8 }}>
+                        <i className="fa-solid fa-paw" style={{ marginRight: 6 }} />
+                        Nhật ký chăm sóc bé hằng ngày tại PetShop ({ord.boardingLogs.length} cập nhật)
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                        {ord.boardingLogs.map((bl) => (
+                          <div
+                            key={bl.id}
+                            style={{
+                              background: "#ffffff",
+                              borderRadius: 10,
+                              padding: "8px 12px",
+                              border: "1px solid #bbf7d0",
+                              fontSize: 13,
+                            }}
+                          >
+                            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: "#15803d", fontWeight: 700 }}>
+                              <span>{bl.author}</span>
+                              <span>{new Date(bl.at).toLocaleString("vi-VN")}</span>
+                            </div>
+                            {bl.note && <p style={{ margin: "4px 0 0", color: "#1f2937" }}>{bl.note}</p>}
+                            {bl.mediaUrl && (
+                              <div style={{ marginTop: 6 }}>
+                                {bl.mediaType === "video" ? (
+                                  <video src={bl.mediaUrl} controls style={{ maxWidth: 220, borderRadius: 8 }} />
+                                ) : (
+                                  <img src={bl.mediaUrl} alt="Nhật ký bé cưng" style={{ width: 110, height: 110, objectFit: "cover", borderRadius: 8 }} />
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Trạng thái chuyển khoản VietQR */}
+                  {ord.paymentMethod === "VIETQR" && ord.status !== "CANCELLED" && (
+                    <div
+                      style={{
+                        marginBottom: 12,
+                        padding: "10px 14px",
+                        borderRadius: 12,
+                        background: "#eff6ff",
+                        border: "1px solid #bfdbfe",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: 10,
+                        fontSize: 13,
+                      }}
+                    >
+                      <span>
+                        <i className="fa-solid fa-qrcode" style={{ color: "#1d4ed8", marginRight: 6 }} />
+                        {ord.paymentConfirmedAt
+                          ? `✓ Đã xác nhận chuyển khoản lúc ${new Date(ord.paymentConfirmedAt).toLocaleString("vi-VN")}`
+                          : `Chuyển khoản VietQR MB Bank (0347148847) nội dung: ${ord.code}`}
+                      </span>
+                      {!ord.paymentConfirmedAt && (
+                        <button
+                          type="button"
+                          className="ps-buy-btn"
+                          onClick={() => handleConfirmVietQr(ord)}
+                        >
+                          Tôi đã chuyển khoản
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Trạng thái yêu cầu đổi trả / hoàn tiền */}
+                  {ord.returnRequest && (
+                    <div
+                      style={{
+                        marginBottom: 12,
+                        padding: "10px 14px",
+                        borderRadius: 12,
+                        background:
+                          ord.returnRequest.status === "APPROVED"
+                            ? "#dcfce7"
+                            : ord.returnRequest.status === "REJECTED"
+                            ? "#fee2e2"
+                            : "#fef3c7",
+                        fontSize: 13,
+                      }}
+                    >
+                      <strong>
+                        Yêu cầu đổi trả / hoàn tiền:{" "}
+                        {ord.returnRequest.status === "APPROVED"
+                          ? "✓ Đã duyệt & Hoàn tiền vào Ví PetShop Pay"
+                          : ord.returnRequest.status === "REJECTED"
+                          ? "✕ Từ chối"
+                          : "⏳ Đang chờ Shop xử lý"}
+                      </strong>
+                      <div style={{ marginTop: 3 }}>Lý do: {ord.returnRequest.reason}</div>
+                      {ord.returnRequest.adminNote && (
+                        <div style={{ marginTop: 2, fontWeight: 600 }}>Phản hồi Shop: {ord.returnRequest.adminNote}</div>
+                      )}
+                    </div>
+                  )}
+
                   <div style={{ paddingTop: 12, borderTop: "1px dashed #e5e7eb", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, fontSize: 13.5 }}>
                     <div style={{ color: "#4b5563" }}>
                       <i className="fa-solid fa-location-dot" style={{ color: "#FF8C00", marginRight: 6 }} />
@@ -553,6 +888,34 @@ export default function OrderHistoryPage() {
                       <div style={{ fontSize: 16 }}>
                         Tổng cộng: <strong style={{ color: "#ea580c", fontSize: 18 }}>{formatVnd(ord.total)}</strong>
                       </div>
+                      <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap", marginTop: 8 }}>
+                        <button
+                          type="button"
+                          className="ps-add-btn"
+                          onClick={() => handlePrintInvoice(ord)}
+                        >
+                          <i className="fa-solid fa-file-invoice" /> Hóa đơn PDF
+                        </button>
+                        <button
+                          type="button"
+                          className="ps-buy-btn"
+                          onClick={() => handleReorder(ord)}
+                        >
+                          <i className="fa-solid fa-rotate-right" style={{ marginRight: 4 }} /> Mua lại
+                        </button>
+                        {ord.status === "COMPLETED" && !ord.returnRequest && (
+                          <button
+                            type="button"
+                            className="ps-add-btn"
+                            onClick={() => {
+                              setReturnModalOrder(ord);
+                              setReturnReason("");
+                            }}
+                          >
+                            <i className="fa-solid fa-rotate-left" /> Đổi trả / Hoàn tiền
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -565,6 +928,40 @@ export default function OrderHistoryPage() {
       </div>
 
       {/* Edit PENDING Order Modal (Change Shipping / Payment / Appointment) */}
+      {returnModalOrder && (
+        <div className="ps-modal-backdrop" onClick={() => !submittingReturn && setReturnModalOrder(null)}>
+          <div className="ps-modal-card" style={{ maxWidth: 480, padding: 24 }} onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="ps-modal-close"
+              disabled={submittingReturn}
+              onClick={() => setReturnModalOrder(null)}
+            >
+              <i className="fa-solid fa-xmark" />
+            </button>
+            <h3 style={{ marginTop: 0 }}>Yêu cầu Đổi trả / Hoàn tiền #{returnModalOrder.code}</h3>
+            <p style={{ fontSize: 13, color: "#6b7280" }}>
+              Nếu được duyệt, số tiền <strong>{formatVnd(returnModalOrder.total)}</strong> sẽ được hoàn trực tiếp vào Ví PetShop Pay của bạn.
+            </p>
+            <form onSubmit={handleSubmitReturn} className="ps-checkout-form">
+              <label>
+                Lý do yêu cầu đổi trả / hoàn tiền *
+                <textarea
+                  rows={3}
+                  required
+                  placeholder="Mô tả tình trạng sản phẩm (lỗi nhà sản xuất, giao nhầm phân loại, hư hỏng khi vận chuyển...)"
+                  value={returnReason}
+                  onChange={(e) => setReturnReason(e.target.value)}
+                />
+              </label>
+              <button type="submit" disabled={submittingReturn} className="ps-primary-cta">
+                {submittingReturn ? "Đang gửi..." : "Gửi yêu cầu"}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
       {editModalOrder && (
         <div className="ps-modal-backdrop" onClick={() => !savingEdit && setEditModalOrder(null)}>
           <div className="ps-modal-card" style={{ maxWidth: 540, padding: 24 }} onClick={(e) => e.stopPropagation()}>
