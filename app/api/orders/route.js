@@ -3,6 +3,7 @@ import crypto from "crypto";
 import { ensureDb, getPool, calculateVoucherDiscount } from "../../../lib/db";
 import { getSessionUser } from "../../../lib/auth";
 import { calculateShippingFee } from "../../../lib/shipping";
+import { notifyNewOrderToTelegram } from "../../../lib/telegram";
 
 async function hydrateOrdersWithItems(pool, orderRows) {
   if (orderRows.length === 0) return [];
@@ -365,6 +366,7 @@ export async function POST(req) {
     await client.query("COMMIT");
 
     const [hydrated] = await hydrateOrdersWithItems(pool, ordRes.rows);
+    void notifyNewOrderToTelegram(hydrated);
     return NextResponse.json({ success: true, order: hydrated }, { status: 201 });
   } catch (err) {
     await client.query("ROLLBACK");
